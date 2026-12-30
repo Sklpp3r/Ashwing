@@ -376,7 +376,7 @@ const backgrounds = new Browser($('#bg-grid'), $('#bg-search'), (item) => {
 }, (item) => design.background?.defid === item.defid);
 
 const sameItem = (a, b) => !!a && !!b && a.appid === b.appid && a.type === b.type;
-/** Steam only tells the colours of game profiles the account owns. Others get some from their picture. */
+/** Colours from the picture of a game profile, used until Steam has told the real ones. */
 async function guessColors(url) {
   const image = new Image();
   image.crossOrigin = 'anonymous';
@@ -400,24 +400,55 @@ async function guessColors(url) {
 }
 
 const games = new Browser($('#gp-grid'), $('#gp-search'), (item) => chooseGame(item).catch(fail), (item) => sameItem(design.modifier, item));
+/** Real colours read from Steam, by game profile. They never change, so each is asked for once. */
+const knownColors = () => {
+  try {
+    return JSON.parse(localStorage.getItem('game colors')) || {};
+  } catch {
+    return {};
+  }
+};
 async function chooseGame(item) {
+  if (busy) return;
+  const show = () => {
+    design.theme = null;
+    applyTheme();
+    saveDesign();
+    drawThemes();
+    games.mark();
+  };
   if (sameItem(design.modifier, item)) {
     design.modifier = null; // A second click takes it back.
-  } else {
-    const own = ownedThemes().modifiers.find((m) => sameItem(m, item));
-    const picked = design.modifier = { ...item, id: own?.id, colors: own?.colors || [] };
-    // Older game profiles use one of the themes that come with Steam's page.
-    if (!picked.colors.length && (picked.theme || 'GameProfile') === 'GameProfile') {
-      const colors = await guessColors(item.url || ownedUrl(item, item.image)).catch(() => []);
-      if (design.modifier !== picked) return; // Another one was chosen meanwhile.
-      picked.colors = colors;
-    }
+    return show();
   }
-  design.theme = null;
-  applyTheme();
-  saveDesign();
-  drawThemes();
-  games.mark();
+  const own = ownedThemes().modifiers.find((m) => sameItem(m, item));
+  const known = knownColors()[`${item.appid} ${item.type}`];
+  const picked = design.modifier = { ...item, id: own?.id, theme: known?.theme || item.theme, colors: known?.colors || own?.colors || [] };
+  // Older game profiles use one of the themes that come with Steam's page.
+  if (picked.colors.length || (picked.theme || 'GameProfile') !== 'GameProfile') return show();
+  picked.colors = await guessColors(item.url || ownedUrl(item, item.image)).catch(() => []);
+  if (design.modifier !== picked) return; // Another one was chosen meanwhile.
+  show();
+  await readColors(picked, show);
+}
+/** Asks Steam for the real colours, which it only shows on the user's own profile. */
+async function readColors(picked, show) {
+  if (busy || !profile || design.modifier !== picked) return;
+  const { steamid } = profile;
+  const got = await steamJob(T('s_colors'), 'colors', { steamid, appid: picked.appid, type: picked.type }).catch((e) => {
+    if (e.message !== 'Cancelled') fail(e);
+  });
+  if (!got) return;
+  if (!got.signed)
+    return toast(T('colors_login'), false, { label: T('sign_in'), run: () =>
+      steamJob(T('sign_in'), 'login', {}).then(() => readColors(picked, show), quiet) });
+  if (!got.theme || !got.colors.length) return toast(T('colors_none'), true);
+  try {
+    localStorage.setItem('game colors', JSON.stringify({ ...knownColors(), [`${picked.appid} ${picked.type}`]: { theme: got.theme, colors: got.colors } }));
+  } catch {}
+  if (design.modifier !== picked) return;
+  Object.assign(picked, { theme: got.theme, colors: got.colors });
+  show();
 }
 games.cls = 8;
 

@@ -262,6 +262,12 @@ fn main() {
                         let steamid = arg("steamid");
                         start_job(&proxy, &listener, &cancel, move |s| s.themes(&steamid))
                     }
+                    "colors" => {
+                        let steamid = arg("steamid");
+                        let number = |k: &str| msg[k].as_u64().unwrap_or(0);
+                        let (appid, kind) = (number("appid"), number("type"));
+                        start_job(&proxy, &listener, &cancel, move |s| s.theme_colors(&steamid, appid, kind))
+                    }
                     "report" => open(&store::sub("report").to_string_lossy()),
                     "delete" => {
                         let (steamid, id) = (arg("steamid"), arg("id"));

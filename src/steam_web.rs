@@ -452,6 +452,20 @@ impl Session {
         self.eval(&format!("{}\n{}", include_str!("js/session.js"), include_str!("js/themes.js")), 60)
     }
 
+    /// The colours of a game profile, owned or not. Never asks for a sign-in; says if one is needed.
+    pub fn theme_colors(&self, steamid: &str, appid: u64, kind: u64) -> Res<Value> {
+        if steamid.len() != 17 || !steamid.bytes().all(|b| b.is_ascii_digit()) {
+            return Err("Bad SteamID".into());
+        }
+        self.step("colors", "");
+        self.send(SteamCmd::Open)?;
+        self.goto(&format!(
+            "https://steamcommunity.com/profiles/{steamid}/?previewprofile=1&appid={appid}&itemtype={kind}"
+        ))?;
+        let params = json!({ "steamid": steamid });
+        self.eval(&include_str!("js/preview.js").replacen("__PARAMS__", &params.to_string(), 1), 20)
+    }
+
     fn run_manage(&self, params: Value) -> Res<Value> {
         let js = include_str!("js/manage.js").replacen("__PARAMS__", &params.to_string(), 1);
         self.eval(&format!("{}\n{js}", include_str!("../ui/wall.js")), 180)

@@ -298,11 +298,16 @@ class Scene {
     this.background = m;
   }
 
-  /** `colors` are a game profile's own, as [Steam's name, colour]. */
+  /** `colors` are a game profile's own, as [Steam's name or CSS variable, colour]. */
   setTheme(name, colors = []) {
     const body = this.doc.body;
-    for (const key of Object.values(PROFILE_COLORS).flat()) body.style.removeProperty(key);
-    for (const [key, value] of colors) for (const name of PROFILE_COLORS[key] || []) body.style.setProperty(name, value);
+    for (const key of this.colors || []) body.style.removeProperty(key);
+    this.colors = [];
+    for (const [key, value] of colors)
+      for (const name of key.startsWith('--') ? [key] : PROFILE_COLORS[key] || []) {
+        body.style.setProperty(name, value);
+        this.colors.push(name);
+      }
     for (const c of [...body.classList]) if (c.endsWith('Theme')) body.classList.remove(c);
     body.classList.add(name || this.liveTheme);
   }
