@@ -1,5 +1,8 @@
 // Runs on steamcommunity.com while signed in. Sends a profile picture the way Steam's editor does.
 const P = __PARAMS__;
+// Empty means the page is not finished yet or the sign-in ran out, not that it is someone else.
+for (let i = 0; i < 100 && !window.g_steamID; i++) await new Promise((r) => setTimeout(r, 100));
+if (!window.g_steamID) throw new Error('Steam did not show who is signed in. Try again.');
 if (String(window.g_steamID || '') !== P.steamid) throw new Error('A different account is signed in.');
 const raw = atob(window.__rs.join(''));
 delete window.__rs;

@@ -82,6 +82,8 @@ const STRINGS = {
   get_shop: ['Get in Points Shop', "Puan Dükkânı'nda al"],
   own_image: ['Use my own file', 'Kendi dosyam'],
   reset_live: ['Back to current', 'Mevcut hâline dön'],
+  games: ['Game profiles', 'Oyun profilleri'],
+  games_hint: ['A game profile brings its own colours and background. You need to own it to apply it.', 'Oyun profili kendi renklerini ve arka planını getirir. Uygulamak için sahip olman gerekir.'],
   bg_hint: ['Your own file is for preview and cropping only. Steam accepts only its own backgrounds.', 'Kendi dosyan yalnızca önizleme ve kesim içindir. Steam sadece kendi arka planlarını kabul eder.'],
   loading: ['Loading', 'Yükleniyor'],
   nothing: ['Nothing found', 'Sonuç yok'],

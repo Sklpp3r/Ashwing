@@ -211,15 +211,34 @@ impl Session {
     fn goto(&self, url: &str) -> Res<String> {
         while self.rx.try_recv().is_ok() {}
         self.loaded.take();
+        // The page being left may still report itself as ready, so it is marked to tell them apart.
+        self.send(SteamCmd::Eval("window.__left=true".into()))?;
         self.send(SteamCmd::Nav(url.into()))?;
-        self.wait_loaded(60)?.ok_or_else(|| "Steam's page did not load in time.".into())
+        let late = "Steam's page did not load in time.";
+        let until = Instant::now() + Duration::from_secs(60);
+        self.wait_loaded(60)?.ok_or(late)?;
+        while Instant::now() < until {
+            match self.eval("return window.__left?'':location.href", 5) {
+                Ok(Value::String(open)) if !open.is_empty() => {
+                    self.loaded.take();
+                    return Ok(open);
+                }
+                Ok(_) => {
+                    self.wait_loaded(2)?;
+                }
+                Err(e) if e == CANCELLED => return Err(e),
+                Err(_) => self.pause(200)?,
+            }
+        }
+        Err(late.into())
     }
 
-    /// Runs an async function body in the page and returns its result.
+    /// Runs an async function body in the page, once its own scripts have run, and returns its result.
     fn eval(&self, body: &str, secs: u64) -> Res<Value> {
         let id = nonce();
         self.send(SteamCmd::Eval(format!(
             "(async()=>{{const send=(ok,r)=>window.ipc.postMessage(JSON.stringify({{n:\"{id}\",ok,r}}));\
+             for(let i=0;i<150&&document.readyState==='loading';i++)await new Promise(r=>setTimeout(r,100));\
              try{{const r=await(async()=>{{{body}\n}})();send(true,r===undefined?null:r)}}\
              catch(e){{send(false,String(e&&e.message||e))}}}})();"
         )))?;

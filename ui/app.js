@@ -85,6 +85,7 @@ function showTab(name) {
   $$('#side section').forEach((s) => s.classList.toggle('on', s.dataset.panel === name));
   if (name === 'background') backgrounds.start();
   if (name === 'avatar') avatars.start();
+  if (name === 'look') games.start();
   if (name === 'artworks') artworks.start();
   if (name === 'tools') showUploads();
 }
@@ -206,6 +207,7 @@ async function resetDesign() {
   saveDesign();
   backgrounds.mark();
   avatars.mark();
+  games.mark();
   toast(T('reset_done'), false, { label: T('undo'), run: async () => {
     if (busy || profile?.steamid !== steamid) return;
     design = before;
@@ -213,6 +215,7 @@ async function resetDesign() {
     saveDesign();
     backgrounds.mark();
     avatars.mark();
+    games.mark();
   } });
 }
 
@@ -269,7 +272,7 @@ const points = (cost) => Number(cost).toLocaleString(LANG ? 'tr' : 'en');
 
 /** The bar under a grid: what is chosen, what it costs and a way to get it. */
 function drawPicked() {
-  for (const [box, item] of [['#bg-picked', design.background], ['#av-picked', design[avatarKind]]]) {
+  for (const [box, item] of [['#bg-picked', design.background], ['#gp-picked', design.modifier], ['#av-picked', design[avatarKind]]]) {
     const el = $(box);
     el.hidden = !item?.defid;
     if (el.hidden) continue;
@@ -341,6 +344,7 @@ class Browser {
       name: data.item_title || data.item_name,
       url: itemUrl(d, movie || (this.cls === 15 && data.item_image_small) || data.item_image_large),
       tiled: !!data.tiled,
+      theme: data.profile_theme_id || undefined,
       cost: Number(d.point_cost) || 0,
     };
     const img = h('img', { loading: 'lazy', decoding: 'async', alt: '', src: itemUrl(d, small) });
@@ -371,6 +375,19 @@ const backgrounds = new Browser($('#bg-grid'), $('#bg-search'), (item) => {
   saveDesign();
   applyBackground();
 }, (item) => design.background?.defid === item.defid);
+
+const sameItem = (a, b) => !!a && !!b && a.appid === b.appid && a.type === b.type;
+const games = new Browser($('#gp-grid'), $('#gp-search'), (item) => {
+  // Only Steam's own list says which colours a game profile has.
+  const own = ownedThemes().modifiers.find((m) => sameItem(m, item));
+  design.modifier = { ...item, id: own?.id, colors: own?.colors || [] };
+  design.theme = null;
+  applyTheme();
+  applyBackground();
+  saveDesign();
+  drawThemes();
+}, (item) => sameItem(design.modifier, item));
+games.cls = 8;
 
 const AVATAR_KINDS = { frame: 14, avatar: 15, mini: 13 };
 let avatarKind = 'frame';
@@ -444,7 +461,7 @@ async function loadThemes() {
 const ownedUrl = (m, file) => (!file ? '' : /^https:/.test(file) ? file : CDN + (/(\d+\/[^/]+)$/.exec(file)?.[1] || `${m.appid}/${file}`));
 
 function applyTheme() {
-  if (design.modifier) scene.setTheme('GameProfileTheme', design.modifier.colors);
+  if (design.modifier) scene.setTheme(`${design.modifier.theme || 'GameProfile'}Theme`, design.modifier.colors);
   else scene.setTheme(design.theme && design.theme + 'Theme');
 }
 
@@ -465,13 +482,14 @@ function drawThemes() {
     if (before || modifier) applyBackground();
     saveDesign();
     drawThemes();
+    games.mark();
   };
-  const games = owned.modifiers.map((m) => {
-    const on = design.modifier?.id === m.id;
+  const mine = owned.modifiers.map((m) => {
+    const on = design.modifier?.id === m.id || sameItem(design.modifier, m);
     const swatch = h('i');
     swatch.style.backgroundImage = `url("${ownedUrl(m, m.image)}")`;
     return h('button', { class: on ? 'on' : '', title: m.name, onclick: () =>
-      choose(null, on ? null : { id: m.id, name: m.name, colors: m.colors, tiled: m.tiled, url: ownedUrl(m, m.movie || m.image) }) },
+      choose(null, on ? null : { id: m.id, appid: m.appid, type: m.type, name: m.name, colors: m.colors, tiled: m.tiled, url: ownedUrl(m, m.movie || m.image) }) },
     swatch, h('span', {}, m.name));
   });
   $('#themes').replaceChildren(...Object.entries(themes).map(([name, colors]) => {
@@ -481,7 +499,7 @@ function drawThemes() {
     return h('button', { class: on ? 'on' : '', onclick: () => {
       choose(scene.liveTheme === name + 'Theme' ? null : name, null);
     } }, swatch, h('span', {}, titles[name] || name));
-  }), ...games);
+  }), ...mine);
 }
 
 // ---- Showcases ----
@@ -1057,10 +1075,10 @@ function changes() {
   const added = fresh();
   const removed = existing.filter((e) => !order.includes(e.index));
   const moved = order.some((v, i) => i && v < order[i - 1]);
-  return { items, picture, theme: design.theme, modifier: design.modifier && { id: design.modifier.id }, added, removed, moved, place: !!(added.length || removed.length || moved) };
+  return { items, picture, theme: design.theme, modifier: design.modifier && { id: design.modifier.id || '', appid: design.modifier.appid, type: design.modifier.type }, added, removed, moved, place: !!(added.length || removed.length || moved) };
 }
 
-const kindName = (kind) => T({ background: 'tab_background', frame: 'k_frame', avatar: 'k_avatar', mini: 'k_mini', theme: 'theme' }[kind]);
+const kindName = (kind) => T({ background: 'tab_background', frame: 'k_frame', avatar: 'k_avatar', mini: 'k_mini', theme: 'theme', modifier: 'theme' }[kind]);
 
 /** Says why Steam would refuse this design, before anything is built or uploaded. */
 function roomProblem() {

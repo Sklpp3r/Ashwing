@@ -16,11 +16,14 @@ const expected = {};
 const setModifier = (item, on) =>
   post('ActivateProfileModifierItem', { appid: item.appid, communityitemid: item.communityitemid, activate: on ? 'true' : 'false' }, 'IQuestService');
 if (P.modifier) {
-  const item = (owned.profile_modifiers || []).find((o) => String(o.communityitemid) === P.modifier.id);
+  const item = (owned.profile_modifiers || []).find((o) => String(o.communityitemid) === P.modifier.id
+    || (Number(o.appid) === P.modifier.appid && Number(o.item_type) === P.modifier.type));
   try {
-    if (!item) throw new Error('this account does not own it');
-    await setModifier(item, true);
-    expected.modifier = ['profile_modifier', P.modifier.id];
+    if (!item) missing.push('modifier');
+    else {
+      await setModifier(item, true);
+      expected.modifier = ['profile_modifier', String(item.communityitemid)];
+    }
   } catch (e) {
     failed.push(`theme: ${e.message}`);
   }

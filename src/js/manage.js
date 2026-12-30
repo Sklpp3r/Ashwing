@@ -2,6 +2,9 @@
 // changes the chosen ones with the same form Steam's own "manage" view sends.
 const P = __PARAMS__;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Empty means the page is not finished yet or the sign-in ran out, not that it is someone else.
+for (let i = 0; i < 100 && !window.g_steamID; i++) await new Promise((r) => setTimeout(r, 100));
+if (!window.g_steamID) throw new Error('Steam did not show who is signed in. Try again.');
 if (String(window.g_steamID || '') !== P.steamid) throw new Error('A different account is signed in.');
 
 let form = null;
