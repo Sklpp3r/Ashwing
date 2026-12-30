@@ -12,7 +12,7 @@ const missing = [];
 const failed = [];
 const expected = {};
 
-// Game profiles come first: they bring their own background, which the items below may replace.
+// Of a game profile only the theme is wanted. If turning it on swaps other items, they are put back.
 const setModifier = (item, on) =>
   post('ActivateProfileModifierItem', { appid: item.appid, communityitemid: item.communityitemid, activate: on ? 'true' : 'false' }, 'IQuestService');
 if (P.modifier) {
@@ -21,7 +21,14 @@ if (P.modifier) {
   try {
     if (!item) missing.push('modifier');
     else {
+      const look = () => get('GetProfileItemsEquipped', { steamid: P.steamid, language: 'english' });
+      const before = await look();
       await setModifier(item, true);
+      const after = await look();
+      for (const [kind, [, method, key]] of Object.entries(KINDS)) {
+        const [was, is] = [before, after].map((x) => String(x[key]?.communityitemid || '0'));
+        if (was !== is && !P.items[kind]) await post(method, { communityitemid: was });
+      }
       expected.modifier = ['profile_modifier', String(item.communityitemid)];
     }
   } catch (e) {

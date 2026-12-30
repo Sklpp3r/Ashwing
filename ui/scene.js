@@ -163,6 +163,15 @@ function bbcode(text) {
     .replace(/\n/g, '<br>');
 }
 
+/** Steam's names for a game profile's colours, and the CSS variables its page uses them for. */
+const PROFILE_COLORS = {
+  backgroundgradient_left: ['--gradient-left', '--gradient-background-left'],
+  backgroundgradient_right: ['--gradient-right', '--gradient-background-right'],
+  backgroundgradient_center: ['--gradient-background'],
+  showcasegradient_left: ['--gradient-showcase-header-left'],
+  showcasegradient_right: ['--color-showcase-header'],
+};
+
 class Scene {
   constructor(frame) {
     this.frame = frame;
@@ -289,12 +298,11 @@ class Scene {
     this.background = m;
   }
 
-  /** `colors` are the CSS variables of a game profile. */
+  /** `colors` are a game profile's own, as [Steam's name, colour]. */
   setTheme(name, colors = []) {
     const body = this.doc.body;
-    for (const key of this.colors || []) body.style.removeProperty(key);
-    this.colors = colors.map(([key]) => (key.startsWith('--') ? key : `--${key}`));
-    colors.forEach(([, value], i) => body.style.setProperty(this.colors[i], value));
+    for (const key of Object.values(PROFILE_COLORS).flat()) body.style.removeProperty(key);
+    for (const [key, value] of colors) for (const name of PROFILE_COLORS[key] || []) body.style.setProperty(name, value);
     for (const c of [...body.classList]) if (c.endsWith('Theme')) body.classList.remove(c);
     body.classList.add(name || this.liveTheme);
   }

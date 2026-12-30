@@ -248,8 +248,7 @@ function redraw() {
 }
 
 async function applyBackground() {
-  // A game profile brings its own background unless another one was chosen.
-  const b = design.background || (design.modifier?.url && design.modifier);
+  const b = design.background;
   const url = b === 'none' ? null : b?.url || scene.liveBackground;
   try {
     await scene.setBackground(url, b?.tiled);
@@ -377,16 +376,49 @@ const backgrounds = new Browser($('#bg-grid'), $('#bg-search'), (item) => {
 }, (item) => design.background?.defid === item.defid);
 
 const sameItem = (a, b) => !!a && !!b && a.appid === b.appid && a.type === b.type;
-const games = new Browser($('#gp-grid'), $('#gp-search'), (item) => {
-  // Only Steam's own list says which colours a game profile has.
-  const own = ownedThemes().modifiers.find((m) => sameItem(m, item));
-  design.modifier = { ...item, id: own?.id, colors: own?.colors || [] };
+/** Steam only tells the colours of game profiles the account owns. Others get some from their picture. */
+async function guessColors(url) {
+  const image = new Image();
+  image.crossOrigin = 'anonymous';
+  image.src = url;
+  await image.decode();
+  const canvas = h('canvas', { width: 2, height: 1 });
+  const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(image, 0, 0, 2, 1);
+  const d = ctx.getImageData(0, 0, 2, 1).data;
+  const [left, right] = [d.slice(0, 3), d.slice(4, 7)];
+  const shade = (c, light, alpha) => `rgba(${[...c].map((v) => Math.round(Math.min(255, v * light))).join(', ')}, ${alpha})`;
+  const middle = left.map((v, i) => (v + right[i]) / 2);
+  return [
+    ['backgroundgradient_left', shade(left, 1.3, 0.35)],
+    ['backgroundgradient_right', shade(right, 1.3, 0.3)],
+    ['backgroundgradient_center', shade(middle, 0.35, 0.9)],
+    ['showcasegradient_left', shade(left, 0.8, 0.9)],
+    ['showcasegradient_right', shade(right, 0.55, 0.9)],
+  ];
+}
+
+const games = new Browser($('#gp-grid'), $('#gp-search'), (item) => chooseGame(item).catch(fail), (item) => sameItem(design.modifier, item));
+async function chooseGame(item) {
+  if (sameItem(design.modifier, item)) {
+    design.modifier = null; // A second click takes it back.
+  } else {
+    const own = ownedThemes().modifiers.find((m) => sameItem(m, item));
+    const picked = design.modifier = { ...item, id: own?.id, colors: own?.colors || [] };
+    // Older game profiles use one of the themes that come with Steam's page.
+    if (!picked.colors.length && (picked.theme || 'GameProfile') === 'GameProfile') {
+      const colors = await guessColors(item.url || ownedUrl(item, item.image)).catch(() => []);
+      if (design.modifier !== picked) return; // Another one was chosen meanwhile.
+      picked.colors = colors;
+    }
+  }
   design.theme = null;
   applyTheme();
-  applyBackground();
   saveDesign();
   drawThemes();
-}, (item) => sameItem(design.modifier, item));
+  games.mark();
+}
 games.cls = 8;
 
 const AVATAR_KINDS = { frame: 14, avatar: 15, mini: 13 };
@@ -475,21 +507,18 @@ function drawThemes() {
     titles[id] = title && !title.startsWith('#') ? title : id;
   }
   const choose = (theme, modifier) => {
-    const before = design.modifier;
     design.theme = theme;
     design.modifier = modifier;
     applyTheme();
-    if (before || modifier) applyBackground();
     saveDesign();
     drawThemes();
     games.mark();
   };
   const mine = owned.modifiers.map((m) => {
-    const on = design.modifier?.id === m.id || sameItem(design.modifier, m);
+    const on = sameItem(design.modifier, m);
     const swatch = h('i');
     swatch.style.backgroundImage = `url("${ownedUrl(m, m.image)}")`;
-    return h('button', { class: on ? 'on' : '', title: m.name, onclick: () =>
-      choose(null, on ? null : { id: m.id, appid: m.appid, type: m.type, name: m.name, colors: m.colors, tiled: m.tiled, url: ownedUrl(m, m.movie || m.image) }) },
+    return h('button', { class: on ? 'on' : '', title: m.name, onclick: () => chooseGame({ appid: m.appid, type: m.type, name: m.name, image: m.image, url: ownedUrl(m, m.image) }).catch(fail) },
     swatch, h('span', {}, m.name));
   });
   $('#themes').replaceChildren(...Object.entries(themes).map(([name, colors]) => {
