@@ -33,6 +33,18 @@ pub fn check() -> Res<Option<String>> {
     Ok(newer.then(|| tag.to_string()))
 }
 
+/// The versions named in a Windows program's resources (VS_FIXEDFILEINFO). The program also holds
+/// Microsoft's WebView2 loader, so there can be more than its own.
+fn file_versions(exe: &[u8]) -> Vec<[u32; 3]> {
+    const MARK: [u8; 8] = [0xbd, 0x04, 0xef, 0xfe, 0, 0, 1, 0];
+    let part = |i: usize| Some(u16::from_le_bytes(exe.get(i..i + 2)?.try_into().ok()?) as u32);
+    exe.windows(MARK.len())
+        .enumerate()
+        .filter(|(_, w)| *w == MARK)
+        .filter_map(|(at, _)| Some([part(at + 10)?, part(at + 8)?, part(at + 14)?]))
+        .collect()
+}
+
 fn old_exe() -> Option<PathBuf> {
     Some(std::env::current_exe().ok()?.with_extension("old"))
 }
@@ -50,6 +62,11 @@ pub fn install(tag: &str) -> Res<()> {
     let have: String = Sha256::digest(&data).iter().map(|b| format!("{b:02x}")).collect();
     if want.len() != 64 || have != want || !data.starts_with(b"MZ") {
         return Err("The downloaded update did not match its checksum.".into());
+    }
+    // A release can hold the wrong file. Installing it would offer the same update again forever.
+    let inside = file_versions(&data);
+    if !inside.is_empty() && parse(tag).is_some_and(|wanted| !inside.contains(&wanted)) {
+        return Err(format!("The file published as {tag} is a different version."));
     }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let old = old_exe().ok_or("Unknown program path")?;
