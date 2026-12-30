@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Ashwing</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<nav id="rail">
+  <img src="/icon.png" alt="" width="30" height="30">
+  <button data-tab="background" data-tip="tab_background"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m3 16 5-5 4 4 3-3 6 6"/><circle cx="15.5" cy="8.5" r="1.5"/></svg></button>
+  <button data-tab="showcases" data-tip="tab_showcases"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="12" height="18" rx="1.5"/><rect x="17.5" y="3" width="3.5" height="10" rx="1"/><rect x="17.5" y="15.5" width="3.5" height="5.5" rx="1"/></svg></button>
+  <button data-tab="artworks" data-tip="tab_artworks"><svg viewBox="0 0 24 24"><rect x="3" y="7" width="14" height="14" rx="2"/><path d="M7 3h12a2 2 0 0 1 2 2v12M3 17l4-4 5 5"/></svg></button>
+  <button data-tab="avatar" data-tip="tab_avatar"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="12" cy="10" r="3"/><path d="M6.5 18c1-3 3-4 5.5-4s4.5 1 5.5 4"/></svg></button>
+  <button data-tab="look" data-tip="tab_look"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18c1.5 0 2-1 1.5-2s0-2.5 1.5-2.5h2.5A3.5 3.5 0 0 0 21 13c0-5.5-4-10-9-10z"/><circle cx="8" cy="10" r="1"/><circle cx="12" cy="7.5" r="1"/><circle cx="16" cy="10" r="1"/></svg></button>
+  <button data-tab="tools" data-tip="tab_tools"><svg viewBox="0 0 24 24"><path d="m8 7-5 5 5 5M16 7l5 5-5 5M13.5 5l-3 14"/></svg></button>
+  <span class="grow"></span>
+  <button data-tab="settings" data-tip="tab_settings"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg></button>
+</nav>
+
+<aside id="side">
+  <section data-panel="background">
+    <h1 data-t="tab_background"></h1>
+    <input id="bg-search" class="wide" type="search" data-ph="search_items">
+    <div class="chips" id="bg-filter"></div>
+    <div class="row">
+      <button id="bg-file" class="ghost" data-t="own_image"></button>
+      <button id="bg-reset" class="ghost" data-t="reset_live"></button>
+    </div>
+    <p class="hint" data-t="bg_hint"></p>
+    <div class="grid" id="bg-grid"></div>
+    <div class="picked" id="bg-picked" hidden></div>
+  </section>
+
+  <section data-panel="showcases">
+    <h1 data-t="tab_showcases"></h1>
+    <div class="adds" id="sc-add"></div>
+    <p class="hint" data-t="sc_hint"></p>
+    <button id="sc-sizes" class="ghost" data-t="sizes_reset_all" hidden></button>
+    <ol id="sc-list"></ol>
+  </section>
+
+  <section data-panel="artworks">
+    <h1 data-t="tab_artworks"></h1>
+    <div class="row">
+      <button id="aw-upload" class="accent" data-t="aw_upload"></button>
+      <button id="aw-refresh" class="ghost" data-t="aw_refresh" data-tip="aw_refresh_tip"></button>
+    </div>
+    <p class="hint" data-t="aw_hint"></p>
+    <div class="chips" id="aw-select"></div>
+    <div class="grid" id="aw-grid"></div>
+    <div class="picked" id="aw-picked" hidden></div>
+  </section>
+
+  <section data-panel="avatar">
+    <h1 data-t="tab_avatar"></h1>
+    <div class="chips" id="av-kind"></div>
+    <input id="av-search" class="wide" type="search" data-ph="search_items">
+    <div class="row">
+      <button id="av-file" class="ghost" data-t="own_picture"></button>
+      <button id="av-reset" class="ghost" data-t="reset_live"></button>
+    </div>
+    <p class="hint" id="av-hint" data-t="picture_hint"></p>
+    <div id="mini"></div>
+    <div class="grid" id="av-grid"></div>
+    <div class="picked" id="av-picked" hidden></div>
+  </section>
+
+  <section data-panel="look">
+    <h1 data-t="tab_look"></h1>
+    <h2 data-t="theme"></h2>
+    <div class="themes" id="themes"></div>
+    <button id="th-owned" class="ghost" data-t="themes_owned" data-tip="themes_owned_tip"></button>
+    <h2 data-t="texts"></h2>
+    <p class="hint" data-t="texts_hint"></p>
+    <label><span data-t="profile_name"></span><input id="tx-name" maxlength="32"></label>
+    <label><span data-t="summary"></span><textarea id="tx-summary" rows="6"></textarea></label>
+    <button id="tx-copy" class="ghost" data-t="copy_summary"></button>
+  </section>
+
+  <section data-panel="tools">
+    <h1 data-t="tab_tools"></h1>
+    <h2 data-t="invisible"></h2>
+    <p class="hint" data-t="invisible_hint"></p>
+    <div id="invisibles"></div>
+    <h2 data-t="codes"></h2>
+    <p class="hint" data-t="codes_hint"></p>
+    <div id="codes"></div>
+    <h2 data-t="hexify"></h2>
+    <p class="hint" data-t="hexify_hint"></p>
+    <button id="hex-file" class="ghost" data-t="hexify_pick"></button>
+    <h2 data-t="my_uploads"></h2>
+    <p class="hint" data-t="my_uploads_hint"></p>
+    <ul id="uploads"></ul>
+  </section>
+
+  <section data-panel="settings">
+    <h1 data-t="tab_settings"></h1>
+    <label><span data-t="language"></span><select id="set-lang"><option value="en">English</option><option value="tr">Türkçe</option></select></label>
+    <label><span data-t="fps"></span><select id="set-fps"><option value="0" data-t="fps_auto"></option><option>10</option><option>12</option><option>16</option><option>20</option><option>25</option><option>33</option><option>50</option><option value="100" data-t="fps_max"></option></select></label>
+    <label class="check"><input type="checkbox" id="set-update"><span data-t="auto_update"></span></label>
+    <h2 data-t="steam_session"></h2>
+    <p class="hint" data-t="session_hint"></p>
+    <div class="row"><button id="login" class="ghost" data-t="sign_in"></button><button id="logout" class="ghost" data-t="sign_out"></button></div>
+    <p class="hint" data-t="test_hint"></p>
+    <button id="check-place" class="ghost" data-t="test_place"></button>
+    <h2 data-t="about"></h2>
+    <p class="hint" id="about"></p>
+    <div class="row"><button id="check-update" class="ghost" data-t="check_update"></button><button id="repo" class="ghost">GitHub</button></div>
+  </section>
+</aside>
+
+<main>
+  <header>
+    <form id="load"><input id="address" data-ph="address" spellcheck="false" autocomplete="off"><button data-t="load" data-tip="load_tip"></button></form>
+    <button id="refresh" class="ghost" data-tip="refresh_tip" hidden><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 6.3M20 5v6h-6"/></svg></button>
+    <span id="who"></span>
+    <span class="grow"></span>
+    <button id="update" class="accent-line" hidden></button>
+    <button id="reset" class="ghost" data-t="reset" data-tip="reset_tip"></button>
+    <button id="export" class="ghost" data-t="save_files"></button>
+    <button id="apply" class="accent" data-t="apply"></button>
+  </header>
+  <div id="stage">
+    <iframe id="frame" title="Profile preview"></iframe>
+    <div id="empty"><b data-t="empty_title"></b><p data-t="empty_text"></p></div>
+    <div id="marks"><div class="seg" id="zoom"><button data-zoom="fit" data-t="fit"></button><button data-zoom="1">100%</button></div><button id="anon" data-t="anon" data-tip="anon_tip"></button><button id="sizes" data-t="sizes_show"></button><button id="full" data-t="full_preview"></button></div>
+    <button id="unfull" data-t="exit_full" hidden></button>
+  </div>
+</main>
+
+<dialog id="modal"></dialog>
+<div id="toasts" role="status"></div>
+<input type="file" id="picker" hidden>
+
+<script src="/i18n.js"></script>
+<script src="/wall.js"></script>
+<script src="/scene.js"></script>
+<script src="/demux.js"></script>
+<script src="/render.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>

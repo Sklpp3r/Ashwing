@@ -1,0 +1,449 @@
+#![windows_subsystem = "windows"]
+
+mod gifenc;
+mod net;
+mod server;
+mod steam_web;
+mod store;
+mod updater;
+#[cfg(all(windows, target_env = "gnu"))]
+mod wv2_shim;
+
+use serde_json::{json, Value};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    mpsc::{channel, Sender},
+    Arc, Mutex,
+};
+use steam_web::{Session, Signal};
+use tao::{
+    dpi::LogicalSize,
+    event::{Event, WindowEvent},
+    event_loop::{ControlFlow, EventLoop, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget},
+    window::{Icon, Theme, Window, WindowBuilder},
+};
+use wry::{
+    http::{Request, Uri},
+    NewWindowResponse, PageLoadEvent, WebContext, WebView, WebViewBuilder,
+};
+
+/// Messages for the window thread.
+pub enum Ev {
+    /// Script for the UI.
+    Ui(String),
+    /// Raw command from the UI.
+    Command(String),
+    Steam(SteamCmd),
+    JobDone,
+}
+
+impl Ev {
+    fn ui(message: Value) -> Self {
+        Ev::Ui(format!("window.onRust&&window.onRust({message})"))
+    }
+}
+
+pub enum SteamCmd {
+    Open,
+    Nav(String),
+    Eval(String),
+    Show(bool),
+}
+
+/// Reports a page once its form and scripts are there, without waiting for pictures and the rest.
+const READY: &str = "if(window.top===window)document.addEventListener('DOMContentLoaded',()=>\
+    setTimeout(()=>window.ipc.postMessage('ready '+location.href),50));";
+
+const UI: &str = "http://rs.localhost/";
+const BACK: (u8, u8, u8, u8) = (16, 18, 20, 255);
+
+/// Where page events of the Steam window go while a job is running.
+type Listener = Arc<Mutex<Option<Sender<Signal>>>>;
+
+fn notify(listener: &Listener, signal: Signal) {
+    if let Ok(guard) = listener.lock() {
+        if let Some(tx) = guard.as_ref() {
+            let _ = tx.send(signal);
+        }
+    }
+}
+
+fn main() {
+    server::clean();
+    updater::clean();
+    let _ = std::fs::create_dir_all(store::dir());
+
+    let event_loop: EventLoop<Ev> = EventLoopBuilder::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+    let window = WindowBuilder::new()
+        .with_title("Ashwing")
+        .with_inner_size(LogicalSize::new(1360.0, 860.0))
+        .with_min_inner_size(LogicalSize::new(960.0, 600.0))
+        .with_theme(Some(Theme::Dark))
+        .with_background_color(BACK)
+        .with_window_icon(icon())
+        .build(&event_loop)
+        .expect("could not create the window");
+    paint_title_bar(&window);
+
+    let mut context = WebContext::new(Some(store::sub("ui")));
+    let command_proxy = proxy.clone();
+    let view = WebViewBuilder::new_with_web_context(&mut context)
+        .with_background_color(BACK)
+        .with_asynchronous_custom_protocol("rs".into(), |_, request, responder| {
+            std::thread::spawn(move || responder.respond(server::handle(request)));
+        })
+        .with_ipc_handler(move |req: Request<String>| {
+            if host(req.uri()) == "rs.localhost" {
+                let _ = command_proxy.send_event(Ev::Command(req.into_body()));
+            }
+        })
+        .with_navigation_handler(|url| url.starts_with(UI) || url.starts_with("about:"))
+        .with_new_window_req_handler(|url, _| {
+            open(&url);
+            NewWindowResponse::Deny
+        })
+        .with_url(UI)
+        .build(&window);
+    let view = match view {
+        Ok(v) => v,
+        Err(_) => {
+            // Windows 10 and 11 ship WebView2, but stripped-down installs may lack it.
+            open("https://developer.microsoft.com/microsoft-edge/webview2/#download");
+            return;
+        }
+    };
+
+    if store::Settings::load().auto_update {
+        server::update(proxy.clone(), false);
+    }
+
+    let listener: Listener = Arc::new(Mutex::new(None));
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut steam: Option<SteamWindow> = None;
+    // Hands the finished files to the job that signed in while they were being built.
+    let mut plan_to: Option<Sender<steam_web::Plan>> = None;
+
+    event_loop.run(move |event, target, flow| {
+        *flow = ControlFlow::Wait;
+        match event {
+            Event::WindowEvent { window_id, event: WindowEvent::CloseRequested, .. } => {
+                if window_id == window.id() {
+                    cancel.store(true, Ordering::Relaxed);
+                    *flow = ControlFlow::Exit;
+                } else if let Some(s) = &steam {
+                    s.window.set_visible(false);
+                    notify(&listener, Signal::Closed);
+                }
+            }
+            Event::UserEvent(Ev::Ui(js)) => {
+                let _ = view.evaluate_script(&js);
+            }
+            Event::UserEvent(Ev::JobDone) => {
+                if let Ok(mut l) = listener.lock() {
+                    *l = None;
+                }
+                steam = None; // Frees the second browser's memory.
+            }
+            Event::UserEvent(Ev::Steam(cmd)) => match cmd {
+                SteamCmd::Open => {
+                    if steam.is_none() {
+                        match SteamWindow::new(target, listener.clone()) {
+                            Some(s) => steam = Some(s),
+                            None => notify(&listener, Signal::Closed),
+                        }
+                    }
+                }
+                SteamCmd::Nav(url) => {
+                    if let Some(s) = &steam {
+                        let _ = s.view.load_url(&url);
+                    }
+                }
+                SteamCmd::Eval(js) => {
+                    if let Some(s) = &steam {
+                        let _ = s.view.evaluate_script(&js);
+                    }
+                }
+                SteamCmd::Show(on) => {
+                    if let Some(s) = &steam {
+                        s.window.set_visible(on);
+                        if on {
+                            s.window.set_focus();
+                        }
+                    }
+                }
+            },
+            Event::UserEvent(Ev::Command(text)) => {
+                let Ok(msg) = serde_json::from_str::<Value>(&text) else { return };
+                let arg = |k: &str| msg[k].as_str().unwrap_or("").to_string();
+                match msg["cmd"].as_str().unwrap_or("") {
+                    "open" => open(&arg("url")),
+                    "shop" => open_shop(&msg["defid"]),
+                    "cancel" => cancel.store(true, Ordering::Relaxed),
+                    "update" => server::update(proxy.clone(), true),
+                    "restart" => {
+                        if let Ok(exe) = std::env::current_exe() {
+                            let _ = std::process::Command::new(exe).spawn();
+                        }
+                        *flow = ControlFlow::Exit;
+                    }
+                    "login" => start_job(&proxy, &listener, &cancel, |s| {
+                        s.sign_in().map(|id| json!({ "steamid": id }))
+                    }),
+                    "logout" => {
+                        let busy = listener.lock().map(|l| l.is_some()).unwrap_or(true);
+                        if !busy {
+                            steam = None;
+                            steam_web::WARM.store(false, Ordering::Relaxed);
+                            // The browser needs a moment to let go of its files.
+                            let proxy = proxy.clone();
+                            std::thread::spawn(move || {
+                                let dir = store::dir().join("steam");
+                                let mut ok = !dir.exists();
+                                for _ in 0..20 {
+                                    if ok {
+                                        break;
+                                    }
+                                    ok = std::fs::remove_dir_all(&dir).is_ok();
+                                    std::thread::sleep(std::time::Duration::from_millis(250));
+                                }
+                                let _ = proxy.send_event(Ev::ui(json!({ "ev": "signed_out", "ok": ok })));
+                            });
+                        }
+                    }
+                    // Opens Steam unseen while the user reads the "Apply" dialog.
+                    "warm" => {
+                        let idle = listener.lock().map(|l| l.is_none()).unwrap_or(false);
+                        if idle && steam.is_none() {
+                            steam = SteamWindow::new(target, listener.clone());
+                            if let Some(s) = &steam {
+                                let _ = s.view.load_url(steam_web::ACCOUNT_PAGE);
+                                steam_web::WARM.store(true, Ordering::Relaxed);
+                            }
+                        }
+                    }
+                    "cool" => {
+                        if listener.lock().map(|l| l.is_none()).unwrap_or(false) {
+                            steam = None;
+                            steam_web::WARM.store(false, Ordering::Relaxed);
+                        }
+                    }
+                    // Signs in and checks the profile. "apply" follows once the files are ready.
+                    "begin" => match serde_json::from_value(msg["start"].clone()) {
+                        Ok(start) => {
+                            let (tx, plans) = channel();
+                            plan_to = Some(tx);
+                            start_job(&proxy, &listener, &cancel, move |s| s.begin(start, plans));
+                        }
+                        Err(e) => {
+                            let _ = proxy.send_event(Ev::ui(json!({ "ev": "done", "ok": false, "error": e.to_string() })));
+                        }
+                    },
+                    // A plan that cannot be read drops the sender, and the waiting job reports that.
+                    "apply" => {
+                        if let (Some(tx), Ok(plan)) = (plan_to.take(), serde_json::from_value(msg["plan"].clone())) {
+                            let _ = tx.send(plan);
+                        }
+                    }
+                    "manage" => match serde_json::from_value(msg["batch"].clone()) {
+                        Ok(batch) => start_job(&proxy, &listener, &cancel, move |s| s.manage(batch)),
+                        Err(e) => {
+                            let _ = proxy.send_event(Ev::ui(json!({ "ev": "done", "ok": false, "error": e.to_string() })));
+                        }
+                    },
+                    "upload" => match serde_json::from_value(msg["batch"].clone()) {
+                        Ok(batch) => start_job(&proxy, &listener, &cancel, move |s| s.upload_all(batch)),
+                        Err(e) => {
+                            let _ = proxy.send_event(Ev::ui(json!({ "ev": "done", "ok": false, "error": e.to_string() })));
+                        }
+                    },
+                    "check" => start_job(&proxy, &listener, &cancel, |s| s.check()),
+                    "themes" => {
+                        let steamid = arg("steamid");
+                        start_job(&proxy, &listener, &cancel, move |s| s.themes(&steamid))
+                    }
+                    "report" => open(&store::sub("report").to_string_lossy()),
+                    "delete" => {
+                        let (steamid, id) = (arg("steamid"), arg("id"));
+                        start_job(&proxy, &listener, &cancel, move |s| s.delete_piece(&steamid, &id))
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    });
+}
+
+/// Runs one Steam job on its own thread. Only one may run at a time.
+fn start_job(
+    proxy: &EventLoopProxy<Ev>,
+    listener: &Listener,
+    cancel: &Arc<AtomicBool>,
+    job: impl FnOnce(&Session) -> net::Res<Value> + Send + 'static,
+) {
+    let (tx, rx) = channel();
+    match listener.lock() {
+        Ok(mut l) if l.is_none() => *l = Some(tx),
+        _ => return,
+    }
+    cancel.store(false, Ordering::Relaxed);
+    let session = Session { proxy: proxy.clone(), rx, cancel: cancel.clone(), loaded: Default::default() };
+    std::thread::spawn(move || {
+        let message = match job(&session) {
+            Ok(result) => json!({ "ev": "done", "ok": true, "result": result }),
+            Err(e) => json!({ "ev": "done", "ok": false, "error": e }),
+        };
+        let _ = session.proxy.send_event(Ev::JobDone);
+        let _ = session.proxy.send_event(Ev::ui(message));
+    });
+}
+
+struct SteamWindow {
+    // Dropped in this order: view, then its context, then the window.
+    view: WebView,
+    _context: Box<WebContext>,
+    window: Window,
+}
+
+impl SteamWindow {
+    fn new(target: &EventLoopWindowTarget<Ev>, listener: Listener) -> Option<Self> {
+        let window = WindowBuilder::new()
+            .with_title("Steam")
+            .with_inner_size(LogicalSize::new(1080.0, 780.0))
+            .with_theme(Some(Theme::Dark))
+            .with_background_color(BACK)
+            .with_window_icon(icon())
+            .with_visible(false)
+            .build(target)
+            .ok()?;
+        paint_title_bar(&window);
+        let mut context = Box::new(WebContext::new(Some(store::sub("steam"))));
+        let on_message = listener.clone();
+        let view = WebViewBuilder::new_with_web_context(&mut context)
+            .with_background_color(BACK)
+            .with_navigation_handler(|url| {
+                // If Steam's page offers to sign in through the running client, let it.
+                if url.starts_with("steam://") {
+                    shell_open(&url);
+                    return false;
+                }
+                url.starts_with("about:") || url.parse::<Uri>().is_ok_and(|u| is_steam(&u) || is_upload_server(&u))
+            })
+            .with_new_window_req_handler(|url, _| {
+                open(&url);
+                NewWindowResponse::Deny
+            })
+            .with_on_page_load_handler(move |event, url| {
+                // Steam's own pages report themselves as soon as they can be used, see READY.
+                let steam = url.parse::<Uri>().is_ok_and(|u| is_steam(&u));
+                if matches!(event, PageLoadEvent::Finished) && url.starts_with("https://") && !steam {
+                    notify(&listener, Signal::Loaded(url));
+                }
+            })
+            .with_ipc_handler(move |req: Request<String>| {
+                if is_steam(req.uri()) {
+                    notify(&on_message, match req.body().strip_prefix("ready ") {
+                        Some(url) => Signal::Loaded(url.to_string()),
+                        None => Signal::Message(req.into_body()),
+                    });
+                }
+            })
+            .with_initialization_script(READY)
+            .with_url("about:blank")
+            .build(&window)
+            .ok()?;
+        Some(Self { view, _context: context, window })
+    }
+}
+
+fn host(uri: &Uri) -> &str {
+    uri.host().unwrap_or("")
+}
+
+fn is_on(uri: &Uri, domains: &[&str]) -> bool {
+    uri.scheme_str() == Some("https")
+        && domains.iter().any(|d| host(uri) == *d || host(uri).ends_with(&format!(".{d}")))
+}
+
+/// Pages that may be shown and may answer the app.
+fn is_steam(uri: &Uri) -> bool {
+    is_on(uri, &["steamcommunity.com", "steampowered.com"])
+}
+
+/// Steam's artwork form posts the file here, and this server then redirects back to the item.
+fn is_upload_server(uri: &Uri) -> bool {
+    is_on(uri, &["steamserver.net", "steamcontent.com"])
+}
+
+fn icon() -> Option<Icon> {
+    // The exe's own icon resource covers the taskbar; this one is for the title bar.
+    #[cfg(windows)]
+    {
+        use tao::platform::windows::IconExtWindows;
+        Icon::from_resource(1, None).ok()
+    }
+    #[cfg(not(windows))]
+    None
+}
+
+/// Opens a link in the default browser, or a folder in Explorer.
+pub fn open(target: &str) {
+    let allowed = target.starts_with("https://")
+        || target.starts_with("steam://url/")
+        || std::path::Path::new(target).is_dir();
+    if allowed {
+        shell_open(target);
+    }
+}
+
+/// Shows an item in the Points Shop, inside the Steam client where the user is already signed in.
+/// Without Steam installed it opens in the browser instead.
+fn open_shop(defid: &Value) {
+    let Some(id) = defid.as_u64() else { return };
+    let page = format!("https://store.steampowered.com/points/shop/reward/{id}");
+    if !shell_open(&format!("steam://openurl/{page}")) {
+        shell_open(&page);
+    }
+}
+
+/// Returns whether Windows found a program for the target.
+fn shell_open(target: &str) -> bool {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+        let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        let code = ShellExecuteW(
+            std::ptr::null_mut(),
+            wide("open").as_ptr(),
+            wide(target).as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        );
+        code as isize > 32
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = target;
+        false
+    }
+}
+
+/// Matches the title bar to the app's grey (Windows 11; older versions ignore it).
+fn paint_title_bar(window: &Window) {
+    #[cfg(windows)]
+    unsafe {
+        use tao::platform::windows::WindowExtWindows;
+        use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CAPTION_COLOR};
+        let color: u32 = 0x0014_1210; // 0x00BBGGRR
+        DwmSetWindowAttribute(
+            window.hwnd() as _,
+            DWMWA_CAPTION_COLOR as u32,
+            (&color as *const u32).cast(),
+            4,
+        );
+    }
+    #[cfg(not(windows))]
+    let _ = window;
+}

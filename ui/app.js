@@ -1,0 +1,1497 @@
+'use strict';
+const $ = (s, root = document) => root.querySelector(s);
+const $$ = (s, root = document) => [...root.querySelectorAll(s)];
+const send = (cmd, data = {}) => window.ipc.postMessage(JSON.stringify({ cmd, ...data }));
+const itemUrl = (item, file) => `${CDN}${item.appid}/${file}`;
+
+function h(tag, props = {}, ...children) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === 'class') el.className = v;
+    else if (k in el) el[k] = v;
+    else el.setAttribute(k, v);
+  }
+  el.append(...children.filter((c) => c != null));
+  return el;
+}
+
+const scene = new Scene($('#frame'));
+let settings;
+let boot;
+let profile = null;
+let existing = [];
+let design = blank();
+let selected = null;
+let zoom = 'fit';
+let sizes = false;
+let busy = false;
+let aborted = false;
+
+function blank() {
+  return { steamid: '', background: null, frame: null, avatar: null, mini: null, theme: null, modifier: null, name: '', summary: '', showcases: [] };
+}
+
+function toast(text, bad = false, action = null) {
+  const el = h('div', { class: bad ? 'bad' : '' }, text);
+  if (action)
+    el.append(h('button', { class: 'ghost', onclick: () => {
+      el.remove();
+      action.run();
+    } }, action.label));
+  $('#toasts').append(el);
+  setTimeout(() => el.remove(), action ? 8000 : bad ? 7000 : 3000);
+}
+const fail = (e) => toast(e?.message || String(e), true);
+
+async function copy(text) {
+  await navigator.clipboard.writeText(text);
+  toast(T('copied'));
+}
+
+function saveSettings() {
+  api('settings', JSON.stringify(settings)).catch(fail);
+}
+
+let saveTimer;
+function saveDesign() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    const plain = { ...design, showcases: design.showcases.map(({ slots, loaded, ...rest }) => rest) };
+    api('design', JSON.stringify(plain)).catch(() => {});
+  }, 600);
+}
+
+/** Opens the file dialog. */
+function pickFile(accept = '.png,.jpg,.jpeg,.gif,.webp,.webm,.mp4', many = false) {
+  return new Promise((ok) => {
+    const input = $('#picker');
+    input.accept = accept;
+    input.multiple = many;
+    input.value = '';
+    input.onchange = () => ok(many ? [...input.files] : input.files[0]);
+    input.click();
+  });
+}
+async function storeFile(file) {
+  const ext = file.name.split('.').pop().toLowerCase().replace('jpeg', 'jpg');
+  if (!/^(png|jpg|gif|webp|webm|mp4)$/.test(ext)) throw new Error(T('bad_file'));
+  return api(`media?ext=${ext}`, file);
+}
+
+// ---- Tabs and layout ----
+
+function showTab(name) {
+  $$('#rail button').forEach((b) => b.classList.toggle('on', b.dataset.tab === name));
+  $$('#side section').forEach((s) => s.classList.toggle('on', s.dataset.panel === name));
+  if (name === 'background') backgrounds.start();
+  if (name === 'avatar') avatars.start();
+  if (name === 'artworks') artworks.start();
+  if (name === 'tools') showUploads();
+}
+
+function layout() {
+  const stage = $('#stage');
+  const scale = zoom === 'fit' ? Math.min(1, stage.clientWidth / WIDTH) : 1;
+  const frame = $('#frame');
+  frame.style.height = `${Math.ceil(stage.clientHeight / scale)}px`;
+  frame.style.transform = `scale(${scale}) translateX(-50%)`;
+  $$('#zoom button').forEach((b) => b.classList.toggle('on', b.dataset.zoom === zoom));
+  $('#sizes').classList.toggle('on', sizes);
+  $('#sizes').textContent = T(sizes ? 'sizes_hide' : 'sizes_show');
+  scene.setSizes(sizes, scale);
+}
+
+function setFull(on) {
+  document.body.classList.toggle('full', on);
+  $('#unfull').hidden = !on;
+  layout();
+  redraw();
+}
+
+// ---- Profile ----
+
+function drawWho() {
+  const p = profile;
+  $('#who').textContent = !p ? '' : [settings.anonymous ? T('anon_name') : p.name,
+    p.age > 90 ? `${T('kept')} ${ago(p.age)}` : ''].filter(Boolean).join('  ·  ');
+  $('#who').title = p && !settings.anonymous ? p.steamid : '';
+}
+
+/** Turns the anonymous mode on or off everywhere the profile's owner is shown. */
+function drawAnonymous() {
+  document.body.classList.toggle('anon', settings.anonymous);
+  $('#anon').classList.toggle('on', settings.anonymous);
+  drawWho();
+  if (!profile) return;
+  scene.setAnonymous(settings.anonymous, T('anon_name'));
+  applyAvatar();
+  scene.setTexts(design.name, design.summary);
+  redraw();
+}
+
+const ago = (s) => {
+  const unit = s < 3600 ? ['minute', 60] : s < 86400 ? ['hour', 3600] : ['day', 86400];
+  return new Intl.RelativeTimeFormat(LANG ? 'tr' : 'en').format(-Math.max(1, Math.round(s / unit[1])), unit[0]);
+};
+
+/**
+ * Loads a profile and returns whether it worked. A copy kept on this computer is used unless `fresh`
+ * is set. `remember` keeps the address for the next start. `must` marks a profile that was just
+ * changed: if Steam refuses to show it now, it is asked for again a little later.
+ */
+async function loadProfile(address, { remember = false, fresh = false, must = 0 } = {}) {
+  const button = $('#load button');
+  button.disabled = true;
+  $('#who').textContent = T('loading');
+  try {
+    const p = await api(`profile?q=${encodeURIComponent(address)}&fresh=${+fresh}`);
+    existing = await scene.load(p.html, p.showcases?.current.map((s) => s.type));
+    delete p.html;
+    profile = p;
+    if (remember) {
+      settings.last_profile = address;
+      saveSettings();
+    }
+    const saved = design.steamid === p.steamid ? design : { ...blank(), steamid: p.steamid };
+    // Showcases can change on Steam between sessions, so a saved order is only kept if it still fits.
+    const own = saved.showcases.filter((s) => s.kind !== 'existing');
+    const kept = saved.showcases.filter((s) => s.kind === 'existing');
+    const fits = saved.existingCount === existing.length && kept.every((s) => s.index < existing.length);
+    if (!fits || !saved.showcases.length)
+      saved.showcases = [...own, ...existing.map((e) => ({ id: `e${e.index}`, kind: 'existing', index: e.index }))];
+    saved.existingCount = existing.length;
+    design = saved;
+    if (!design.showcases.some((s) => s.id === selected)) selected = null;
+    $('#empty').hidden = true;
+    $('#refresh').hidden = false;
+    $('#frame').classList.add('on');
+    drawWho();
+    if (p.stale) toast(T(must ? 'limited_later' : 'limited'));
+    if (p.stale && must)
+      setTimeout(() => !busy && profile?.steamid === p.steamid && loadProfile(p.steamid, { fresh: true, must: must - 1 }), 90000);
+    if (p.privacy !== 'public') toast(T('private_profile'), true);
+    p.mini = await api(`mini?id=${p.steamid}&fresh=${+fresh}`).catch(() => ({}));
+    await refreshAll();
+    artworks.profileLoaded();
+    return true;
+  } catch (e) {
+    drawWho();
+    fail(e);
+    return false;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+/** Reads the profile from Steam again and keeps the design. */
+async function refreshProfile() {
+  if (busy || !profile || $('#refresh').disabled) return;
+  $('#refresh').disabled = true;
+  const ok = await loadProfile(profile.steamid, { fresh: true });
+  if (ok && !profile.stale) toast(T('refreshed'));
+  // Steam only allows a few of these in a short time.
+  setTimeout(() => { $('#refresh').disabled = false; }, 5000);
+}
+
+/** Throws the design away and shows the profile as it is on Steam. */
+async function resetDesign() {
+  if (busy || !profile) return;
+  const before = design;
+  const { steamid } = profile;
+  design = { ...blank(), steamid };
+  if (!(await loadProfile(steamid))) {
+    design = before;
+    return;
+  }
+  saveDesign();
+  backgrounds.mark();
+  avatars.mark();
+  toast(T('reset_done'), false, { label: T('undo'), run: async () => {
+    if (busy || profile?.steamid !== steamid) return;
+    design = before;
+    await loadProfile(steamid);
+    saveDesign();
+    backgrounds.mark();
+    avatars.mark();
+  } });
+}
+
+async function refreshAll() {
+  if (!profile) return;
+  applyTheme();
+  scene.setAnonymous(settings.anonymous, T('anon_name'));
+  applyAvatar();
+  scene.setTexts(design.name, design.summary);
+  $('#tx-name').value = design.name;
+  $('#tx-summary').value = design.summary;
+  drawThemes();
+  drawPicked();
+  await applyBackground();
+  await Promise.all(design.showcases.filter((s) => s.media).map(async (s) => {
+    s.loaded = await loadMedia(s.media).catch(() => null);
+  }));
+  drawList();
+  redraw();
+}
+
+let redrawQueued = false;
+function redraw() {
+  if (redrawQueued || !profile) return;
+  redrawQueued = true;
+  requestAnimationFrame(() => {
+    redrawQueued = false;
+    scene.render(design.showcases, document.body.classList.contains('full') ? null : selected);
+  });
+}
+
+async function applyBackground() {
+  // A game profile brings its own background unless another one was chosen.
+  const b = design.background || (design.modifier?.url && design.modifier);
+  const url = b === 'none' ? null : b?.url || scene.liveBackground;
+  try {
+    await scene.setBackground(url, b?.tiled);
+  } catch (e) {
+    fail(e);
+  }
+  redraw();
+}
+
+function applyAvatar() {
+  const frame = design.frame === 'none' ? 'none' : design.frame?.url;
+  // The preview's own addresses start at Steam, so a local file needs its full one.
+  const own = design.avatar?.url && new URL(design.avatar.url, location.href).href;
+  scene.setAvatar(frame, own);
+  redraw(); // Workshop showcases show the picture too.
+  drawMini();
+}
+
+const points = (cost) => Number(cost).toLocaleString(LANG ? 'tr' : 'en');
+
+/** The bar under a grid: what is chosen, what it costs and a way to get it. */
+function drawPicked() {
+  for (const [box, item] of [['#bg-picked', design.background], ['#av-picked', design[avatarKind]]]) {
+    const el = $(box);
+    el.hidden = !item?.defid;
+    if (el.hidden) continue;
+    el.replaceChildren(
+      h('div', {}, h('b', {}, item.name), item.cost ? h('small', {}, `${points(item.cost)} ${T('points')}`) : null),
+      h('button', { class: 'accent', onclick: () => send('shop', { defid: item.defid }) }, T('get_shop')));
+  }
+}
+
+// ---- Item browser, used for backgrounds and avatar items ----
+
+class Browser {
+  constructor(grid, search, onpick, isOn) {
+    Object.assign(this, { grid, search, onpick, isOn, cls: 3, filter: 0, cursor: '', run: 0, started: false });
+    let timer;
+    search.addEventListener('input', () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => this.reload(), 350);
+    });
+    this.more = h('div', { class: 'more' });
+    new IntersectionObserver((e) => e[0].isIntersecting && this.next(), { rootMargin: '500px' }).observe(this.more);
+  }
+  start() {
+    if (!this.started) this.reload();
+  }
+  reload() {
+    this.started = true;
+    this.run++;
+    this.cursor = '';
+    this.done = false;
+    this.loading = false;
+    this.grid.classList.toggle('small', this.cls === 14 || this.cls === 15);
+    this.grid.replaceChildren(this.more);
+    this.next();
+  }
+  async next() {
+    if (this.loading || this.done || !this.started) return;
+    this.loading = true;
+    const run = this.run;
+    this.more.textContent = T('loading');
+    try {
+      const query = new URLSearchParams({ class: this.cls, filter: this.filter, search: this.search.value.trim(), cursor: this.cursor });
+      const { response = {} } = await api('items?' + query);
+      if (run !== this.run) return;
+      const list = response.definitions || [];
+      this.done = !list.length || !response.next_cursor || response.next_cursor === this.cursor;
+      this.cursor = response.next_cursor || '';
+      this.more.before(...list.filter((d) => d.community_item_data?.item_image_large).map((d) => this.card(d)));
+      this.more.textContent = this.done ? (this.grid.children.length > 1 ? '' : T('nothing')) : '';
+    } catch (e) {
+      if (run !== this.run) return;
+      this.done = true;
+      this.more.textContent = e.message;
+    } finally {
+      if (run === this.run) this.loading = false;
+    }
+    // Re-arm the observer in case the new cards did not push the marker off screen.
+    if (!this.done && run === this.run && this.more.getBoundingClientRect().top < innerHeight + 500) this.next();
+  }
+  card(d) {
+    const data = d.community_item_data;
+    const movie = data.item_movie_webm || data.item_movie_mp4;
+    const small = this.cls === 15 && data.item_image_small ? data.item_image_small : data.item_image_large;
+    const item = {
+      appid: d.appid,
+      type: d.community_item_type,
+      defid: d.defid,
+      image: data.item_image_large,
+      name: data.item_title || data.item_name,
+      url: itemUrl(d, movie || (this.cls === 15 && data.item_image_small) || data.item_image_large),
+      tiled: !!data.tiled,
+      cost: Number(d.point_cost) || 0,
+    };
+    const img = h('img', { loading: 'lazy', decoding: 'async', alt: '', src: itemUrl(d, small) });
+    const card = h('button', { class: 'item', title: item.name, onclick: () => {
+      this.onpick(item);
+      this.mark();
+    } }, img, h('span', {}, item.name),
+      item.cost ? h('em', {}, points(item.cost)) : null, movie ? h('i', {}, '▶') : null);
+    card.item = item;
+    if (movie) {
+      card.onmouseenter = () => {
+        const v = h('video', { muted: true, loop: true, autoplay: true, src: item.url });
+        v.oncanplay = () => card.matches(':hover') && img.replaceWith(v);
+      };
+      card.onmouseleave = () => $('video', card)?.replaceWith(img);
+    }
+    card.classList.toggle('on', this.isOn(item));
+    return card;
+  }
+  mark() {
+    for (const c of $$('.item', this.grid)) c.classList.toggle('on', this.isOn(c.item));
+    drawPicked();
+  }
+}
+
+const backgrounds = new Browser($('#bg-grid'), $('#bg-search'), (item) => {
+  design.background = item;
+  saveDesign();
+  applyBackground();
+}, (item) => design.background?.defid === item.defid);
+
+const AVATAR_KINDS = { frame: 14, avatar: 15, mini: 13 };
+let avatarKind = 'frame';
+const avatars = new Browser($('#av-grid'), $('#av-search'), (item) => {
+  design[avatarKind] = item;
+  saveDesign();
+  applyAvatar();
+}, (item) => design[avatarKind]?.defid === item.defid);
+avatars.cls = 14;
+
+function chips(box, entries, current, onpick) {
+  box.replaceChildren(...entries.map(([value, key]) =>
+    h('button', { class: value === current ? 'on' : '', onclick: () => onpick(value) }, T(key))
+  ));
+}
+function drawFilters() {
+  $('#av-file').hidden = $('#av-hint').hidden = avatarKind !== 'avatar';
+  chips($('#bg-filter'), [[0, 'f_all'], [1, 'f_anim'], [2, 'f_still'], [4, 'f_tiled']], backgrounds.filter, (v) => {
+    backgrounds.filter = v;
+    drawFilters();
+    backgrounds.reload();
+  });
+  chips($('#av-kind'), [['frame', 'k_frame'], ['avatar', 'k_avatar'], ['mini', 'k_mini']], avatarKind, (v) => {
+    avatarKind = v;
+    avatars.cls = AVATAR_KINDS[v];
+    drawFilters();
+    drawPicked();
+    avatars.reload();
+  });
+}
+
+function drawMini() {
+  const box = $('#mini');
+  if (!profile) return box.replaceChildren();
+  const mini = profile.mini || {};
+  const live = mini.profile_background || {};
+  const url = design.mini?.url || live['video/webm'] || live['video/mp4'];
+  const frame = design.frame === 'none' ? null : design.frame?.url || mini.avatar_frame;
+  const avatar = design.avatar?.url || (settings.anonymous ? NOBODY : mini.avatar_url || profile.avatar);
+  const back = !url ? null : isVideo(url) ? h('video', { src: url, muted: true, loop: true, autoplay: true }) : h('img', { src: url, alt: '' });
+  box.replaceChildren(h('div', { class: 'mini' }, back,
+    h('div', {}, h('figure', {}, h('img', { src: avatar, alt: '' }), frame ? h('img', { src: frame, alt: '' }) : null), design.name || (settings.anonymous ? T('anon_name') : profile.name))));
+}
+
+// ---- Themes and text ----
+
+const THEMES = {
+  Default: '#1b2838,#2a475e', Summer: '#5b3a1e,#c98a2b', Midnight: '#0d1b4c,#2f56c0',
+  Steel: '#3a4650,#7d8d99', Cosmic: '#3b1550,#a04bb8', DarkMode: '#101214,#2b2e33',
+};
+/** What Steam said this account can use, kept for the next start. */
+function ownedThemes() {
+  try {
+    return JSON.parse(localStorage.getItem(`themes ${profile?.steamid}`)) || { themes: [], modifiers: [] };
+  } catch {
+    return { themes: [], modifiers: [] };
+  }
+}
+async function loadThemes() {
+  if (busy) return;
+  if (!profile) return toast(T('empty_title'), true);
+  const { steamid } = profile;
+  const list = await steamJob(T('themes_owned'), 'themes', { steamid });
+  try {
+    localStorage.setItem(`themes ${steamid}`, JSON.stringify(list));
+  } catch {}
+  drawThemes();
+  if (!list.modifiers.length && list.themes.every((t) => !t.id || THEMES[t.id])) toast(T('themes_none'));
+}
+/** Steam gives these as "items/<app>/<file>" or just the file. */
+const ownedUrl = (m, file) => (!file ? '' : /^https:/.test(file) ? file : CDN + (/(\d+\/[^/]+)$/.exec(file)?.[1] || `${m.appid}/${file}`));
+
+function applyTheme() {
+  if (design.modifier) scene.setTheme('GameProfileTheme', design.modifier.colors);
+  else scene.setTheme(design.theme && design.theme + 'Theme');
+}
+
+function drawThemes() {
+  const owned = ownedThemes();
+  const themes = { ...THEMES };
+  const titles = { DarkMode: 'Dark' };
+  for (const { id, title } of owned.themes) {
+    if (!id || themes[id]) continue;
+    themes[id] = '#26313a,#4b5f6d';
+    titles[id] = title && !title.startsWith('#') ? title : id;
+  }
+  const choose = (theme, modifier) => {
+    const before = design.modifier;
+    design.theme = theme;
+    design.modifier = modifier;
+    applyTheme();
+    if (before || modifier) applyBackground();
+    saveDesign();
+    drawThemes();
+  };
+  const games = owned.modifiers.map((m) => {
+    const on = design.modifier?.id === m.id;
+    const swatch = h('i');
+    swatch.style.backgroundImage = `url("${ownedUrl(m, m.image)}")`;
+    return h('button', { class: on ? 'on' : '', title: m.name, onclick: () =>
+      choose(null, on ? null : { id: m.id, name: m.name, colors: m.colors, tiled: m.tiled, url: ownedUrl(m, m.movie || m.image) }) },
+    swatch, h('span', {}, m.name));
+  });
+  $('#themes').replaceChildren(...Object.entries(themes).map(([name, colors]) => {
+    const on = !design.modifier && (design.theme ? design.theme === name : scene.liveTheme === name + 'Theme');
+    const swatch = h('i');
+    swatch.style.background = `linear-gradient(120deg,${colors})`;
+    return h('button', { class: on ? 'on' : '', onclick: () => {
+      choose(scene.liveTheme === name + 'Theme' ? null : name, null);
+    } }, swatch, h('span', {}, titles[name] || name));
+  }), ...games);
+}
+
+// ---- Showcases ----
+
+function addShowcase(kind) {
+  if (!profile) return toast(T('empty_title'), true);
+  const sc = { id: 'n' + Date.now().toString(36), kind, source: 'bg', h: 800, ext: 'mirror', zoom: 1, ox: 0.5, oy: 0, hidden: true, title: '', text: '' };
+  // New ones go above the profile's current showcases, after others added here.
+  const at = design.showcases.findIndex((s) => s.kind === 'existing');
+  design.showcases.splice(at < 0 ? design.showcases.length : at, 0, sc);
+  selected = sc.id;
+  if (!scene.background && kind !== 'infobox') sc.source = 'file';
+  scene.render(design.showcases, selected);
+  if (sc.source === 'bg' && kind !== 'infobox') resetSize(sc);
+  changed(true);
+  scene.scrollTo(sc.id);
+}
+
+/** Puts a showcase back to the size and position it had when its picture was chosen. */
+function resetSize(sc) {
+  Object.assign(sc, { zoom: 1, ox: 0.5, oy: 0 });
+  if (!sc.slots) return;
+  if (sc.source === 'bg') {
+    const end = scene.toBackgroundEnd(sc);
+    sc.h = end > 200 ? Math.min(12000, end) : 800;
+  } else if (sc.loaded) {
+    sc.h = Math.min(12000, Math.max(50, Math.round(scene.geometry(sc).h)));
+  }
+}
+
+function changed(list) {
+  saveDesign();
+  if (list) drawList();
+  redraw();
+}
+
+const kindOf = (type) => Object.keys(KINDS).find((k) => KINDS[k].steam === type);
+const isEmpty = (sc) => sc.kind === 'existing' && !!existing[sc.index]?.hidden;
+const label = (sc) => isEmpty(sc) ? T(kindOf(existing[sc.index].type) || 'showcase') : (sc.kind === 'existing' ? existing[sc.index]?.label.replace(/[\u00AD\u2063\u3164\s]+/g, ' ').trim() || T('infobox') : T(sc.kind));
+
+function drawList() {
+  let dragged = null;
+  $('#sc-sizes').hidden = !design.showcases.some((s) => s.kind !== 'existing' && s.kind !== 'infobox');
+  $('#sc-list').replaceChildren(...design.showcases.map((sc) => {
+    const own = sc.kind !== 'existing';
+    const open = own && sc.id === selected;
+    const li = h('li', { class: open ? 'on' : '', draggable: true });
+    li.append(h('div', { class: 'bar', onclick: () => {
+      if (!own) return;
+      selected = open ? null : sc.id;
+      drawList();
+      redraw();
+      if (selected) scene.scrollTo(sc.id);
+    } }, h('b', {}, label(sc)), own ? null : h('small', {}, T(isEmpty(sc) ? 'is_empty' : 'on_profile')),
+      h('button', { title: T('remove'), 'aria-label': T('remove'), onclick: (e) => {
+        e.stopPropagation();
+        design.showcases = design.showcases.filter((s) => s !== sc);
+        changed(true);
+      } }, '✕')));
+    if (open) li.append(editor(sc));
+    li.ondragstart = (e) => {
+      if (e.target !== li || document.activeElement?.closest('.body')) return e.preventDefault();
+      dragged = sc;
+      e.dataTransfer.setData('text/plain', sc.id);
+      e.dataTransfer.effectAllowed = 'move';
+    };
+    li.ondragover = (e) => {
+      if (!dragged) return;
+      e.preventDefault();
+      li.classList.add('over');
+    };
+    li.ondragleave = () => li.classList.remove('over');
+    li.ondrop = (e) => {
+      if (!dragged) return;
+      e.preventDefault();
+      li.classList.remove('over');
+      if (dragged === sc) return;
+      design.showcases = design.showcases.filter((s) => s !== dragged);
+      design.showcases.splice(design.showcases.indexOf(sc), 0, dragged);
+      dragged = null;
+      changed(true);
+    };
+    return li;
+  }));
+}
+
+const mb = (n) => (n < 1e5 ? `${Math.max(1, Math.round(n / 1e3))} KB`
+  : `${(n / 1e6).toLocaleString(LANG ? 'tr' : 'en', { maximumFractionDigits: 2 })} MB`);
+/** Sizes next to Steam's limit, red when one is over it. */
+const sizeLine = (key, list, limit) =>
+  h('p', { class: list.some((n) => n > limit) ? 'size over' : 'size' }, `${T(key)}: ${list.map(mb).join(' + ')} / ${mb(limit)}`);
+
+/** Controls of one showcase. */
+function editor(sc) {
+  const box = h('div', { class: 'body' });
+  const field = (key, control) => h('label', {}, h('span', {}, T(key)), control);
+  // A tick for the invisible title; the text box only appears when it is off.
+  const titleField = () => {
+    const input = h('input', { value: sc.title, oninput: () => {
+      sc.title = input.value;
+      changed();
+    } });
+    const text = field('title', input);
+    text.hidden = isHidden(sc);
+    const tick = h('input', { type: 'checkbox', checked: isHidden(sc), onchange: () => {
+      sc.hidden = tick.checked;
+      text.hidden = sc.hidden;
+      if (!sc.hidden) input.focus();
+      changed();
+    } });
+    return h('div', {}, h('label', { class: 'check' }, tick, h('span', {}, T('hide_title'))), text);
+  };
+
+  if (sc.kind === 'infobox') {
+    const text = h('textarea', { rows: 7, value: sc.text, oninput: () => {
+      sc.text = text.value;
+      changed();
+    } });
+    box.append(titleField(), field('text', text), h('p', { class: 'hint' }, T('infobox_hint')));
+    return box;
+  }
+
+  const setMedia = async (file) => {
+    if (!file) return;
+    try {
+      const url = await storeFile(file);
+      const loaded = await loadMedia(url);
+      Object.assign(sc, { source: 'file', media: url, loaded });
+      scene.render(design.showcases, selected);
+      resetSize(sc);
+      changed(true);
+    } catch (e) {
+      fail(e);
+    }
+  };
+
+  const source = h('div', { class: 'chips' });
+  chips(source, [['bg', 'from_bg'], ['file', 'from_file']], sc.source, async (v) => {
+    if (v === 'file' && !sc.media) return setMedia(await pickFile());
+    sc.source = v;
+    changed(true);
+  });
+  box.append(source);
+  if (sc.source === 'bg' && !scene.background) box.append(h('p', { class: 'warn' }, T('no_bg')));
+  if (sc.source === 'file') {
+    box.append(h('div', { class: 'row' }, h('button', { class: 'ghost', onclick: async () => setMedia(await pickFile()) }, T('pick_file'))));
+    if (!sc.loaded) return box;
+    const { limit } = KINDS[sc.kind];
+    const { size } = sc.loaded.blob;
+    box.append(sizeLine('file_size', [size], limit));
+    if (size > limit) box.append(h('p', { class: 'hint' }, T('file_fit')));
+  }
+  const files = builds.get(buildKey(scene, sc, settings.rate));
+  if (files) box.append(sizeLine('out_size', files.map((f) => f.size), KINDS[sc.kind].limit));
+
+  // Height
+  const range = h('input', { type: 'range', min: 100, max: 3000, step: 1, value: Math.min(sc.h, 3000) });
+  const number = h('input', { type: 'number', min: 50, max: 12000, value: sc.h });
+  const tall = h('p', { class: 'warn' }, T('too_tall_anim'));
+  const checkTall = () => {
+    tall.hidden = !(scene.source(sc)?.animated && sc.anim !== false && sc.h > MAX_ANIMATED);
+  };
+  const setHeight = (v) => {
+    sc.h = Math.min(12000, Math.max(50, Math.round(v) || 50));
+    range.value = sc.h;
+    if (document.activeElement !== number) number.value = sc.h;
+    checkTall();
+    changed();
+  };
+  range.oninput = () => setHeight(+range.value);
+  number.oninput = () => setHeight(+number.value);
+  const preset = (key, value) => h('button', { class: 'ghost', onclick: () => setHeight(value()) }, T(key));
+  box.append(
+    h('label', {}, h('span', {}, T('height')), h('div', { class: 'num' }, range, number)),
+    h('div', { class: 'row' },
+      sc.source === 'bg' ? preset('h_bg', () => scene.toBackgroundEnd(sc)) : preset('h_file', () => scene.geometry(sc).h),
+      preset('h_long', () => 2000),
+      preset('h_infinite', () => 10000)),
+    h('div', { class: 'row' }, h('button', { class: 'ghost', onclick: () => {
+      resetSize(sc);
+      changed(true);
+    } }, `↺ ${T('size_reset')}`)),
+    tall
+  );
+  checkTall();
+
+  const ends = h('div', { class: 'chips' });
+  const drawEnds = () => chips(ends, [['mirror', 'x_mirror'], ['repeat', 'x_repeat'], ['fade', 'x_fade'], ['black', 'x_black']], sc.ext, (v) => {
+    sc.ext = v;
+    drawEnds();
+    changed();
+  });
+  drawEnds();
+  box.append(h('label', {}, h('span', {}, T('past_end'))), ends);
+
+  if (sc.source === 'file') {
+    const slider = (key, prop, min, max) => field(key, h('input', { type: 'range', min, max, step: 0.01, value: sc[prop], oninput: (e) => {
+      sc[prop] = +e.target.value;
+      changed();
+    } }));
+    box.append(slider('zoom', 'zoom', 1, 4), slider('pos_x', 'ox', 0, 1), slider('pos_y', 'oy', 0, 1));
+  }
+
+  const check = (key, on, set) => h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: on, onchange: (e) => {
+    set(e.target.checked);
+    checkTall();
+    changed();
+  } }), h('span', {}, T(key)));
+  if (scene.source(sc)?.animated) box.append(check('animate', sc.anim !== false, (v) => { sc.anim = v; }));
+  if (sc.source === 'file' && sc.kind === 'featured' && /\.(png|jpg|gif)$/.test(sc.media))
+    box.append(check('raw', !!sc.raw, (v) => { sc.raw = v; }));
+  if (sc.kind !== 'workshop') box.append(titleField());
+  const more = sc.kind === 'artwork' ? scene.moreArtworks(design.showcases) : 0;
+  if (more)
+    box.append(h('p', { class: 'hint' }, h('b', {}, `+ ${more}`), ` ${T('more_box')} `,
+      h('a', { onclick: () => showTab('artworks') }, T('my_artwork'))));
+  return box;
+}
+
+// ---- My artwork ----
+
+const artworks = {
+  owner: '', // SteamID the list belongs to
+  items: null,
+  publicIds: null, // Known only after a signed-in list, which also holds hidden artwork.
+  selected: new Set(),
+  run: 0,
+
+  isOpen: () => $('[data-panel=artworks]').classList.contains('on'),
+  shown: () => new Set((profile?.showcases?.current || []).flatMap((c) => c.files)),
+
+  profileLoaded() {
+    if (this.owner !== profile.steamid) {
+      this.items = this.publicIds = null;
+      this.selected.clear();
+    }
+    if (this.isOpen()) this.start();
+  },
+  start() {
+    if (!profile) return this.draw(T('empty_title'));
+    if (this.items) return this.draw();
+    this.load().catch(() => {});
+  },
+  /** The public list needs no sign-in. */
+  readPublic(steamid) {
+    return readAllWalls(async (page) => {
+      const res = await fetch(`/api/artworks?id=${steamid}&p=${page}`);
+      const text = await res.text();
+      if (!res.ok) throw new Error(text);
+      return text;
+    });
+  },
+  async load() {
+    const run = ++this.run;
+    const { steamid } = profile;
+    this.draw(T('loading'));
+    try {
+      const items = await this.readPublic(steamid);
+      if (run === this.run) this.set(steamid, items);
+    } catch (e) {
+      if (run === this.run) this.draw(e.message);
+      throw e;
+    }
+  },
+  set(steamid, items, publicIds = null) {
+    this.run++; // A slower, older answer must not replace this one.
+    Object.assign(this, { owner: steamid, items, publicIds });
+    const ids = new Set(items.map((i) => i.id));
+    for (const id of this.selected) if (!ids.has(id)) this.selected.delete(id);
+    this.draw();
+  },
+  /** Runs a job in the signed-in Steam window and takes over the full list it returns. */
+  async manage(action, ids = []) {
+    const { steamid } = profile;
+    const result = await steamJob(T(action === 'delete' ? 'del' : 'tab_artworks'), 'manage', { batch: { steamid, action, ids } });
+    // Deleting tells nothing new about what is public, so it needs no extra request.
+    const open = action === 'delete' ? null : await this.readPublic(steamid).catch(() => null);
+    if (profile?.steamid === steamid)
+      this.set(steamid, result.items, open ? new Set(open.map((i) => i.id)) : action === 'delete' ? this.publicIds : null);
+    return result;
+  },
+
+  draw(message) {
+    const items = message ? [] : this.items || [];
+    const shown = this.shown();
+    const pick = (list) => () => {
+      this.selected = new Set(list.map((i) => i.id));
+      this.draw();
+    };
+    $('#aw-select').replaceChildren(...(items.length ? [
+      h('button', { onclick: pick(items) }, T('aw_all')),
+      shown.size ? h('button', { onclick: pick(items.filter((i) => !shown.has(i.id))) }, T('aw_unused')) : '',
+      this.selected.size ? h('button', { onclick: pick([]) }, T('aw_clear')) : '',
+    ] : []));
+    $('#aw-grid').replaceChildren(...items.map((i) => this.card(i, shown)));
+    if (!items.length) $('#aw-grid').append(h('div', { class: 'more' }, message || T('aw_none')));
+    this.drawPicked();
+  },
+  card(item, shown) {
+    // Steam's small version of a very tall image is unreadable, so those load at their own width.
+    const src = item.image && `${item.image}?imw=268${item.long ? '' : '&imh=268&ima=fit&impolicy=Letterbox'}`;
+    const hidden = this.publicIds && !this.publicIds.has(item.id);
+    const title = item.title.replace(/[\u00AD\u2063\u3164\s]+/g, ' ').trim();
+    return h('button', { class: this.selected.has(item.id) ? 'item on' : 'item', title: title || item.id, onclick: (e) => {
+      if (e.target.closest('.go')) return send('open', { url: `https://steamcommunity.com/sharedfiles/filedetails/?id=${item.id}` });
+      if (!this.selected.delete(item.id)) this.selected.add(item.id);
+      this.draw();
+    } }, src ? h('img', { loading: 'lazy', decoding: 'async', alt: '', src }) : null,
+      h('div', { class: 'tick' }), h('i', { class: 'go', title: T('open') }, '↗'),
+      hidden ? h('b', { class: 'dim' }, T('aw_hidden')) : null,
+      shown.has(item.id) ? h('b', {}, T('aw_shown')) : null);
+  },
+  drawPicked() {
+    const bar = $('#aw-picked');
+    bar.hidden = !this.selected.size;
+    if (bar.hidden) return;
+    bar.replaceChildren(h('div', {}, h('b', {}, `${this.selected.size} ${T('aw_selected')}`)),
+      h('button', { class: 'ghost', onclick: () => this.askVisibility() }, T('aw_see')),
+      h('button', { class: 'danger', onclick: () => this.askDelete() }, T('del')));
+  },
+
+  askDelete() {
+    if (busy) return;
+    const ids = [...this.selected];
+    const shown = this.shown();
+    const used = ids.filter((id) => shown.has(id)).length;
+    modal(T('aw_delete_title'), [
+      h('p', {}, `${ids.length} ${T('aw_delete_text')}`),
+      ...(used ? [h('p', { class: 'warn' }, `${used} ${T('aw_delete_shown')}`)] : []),
+    ], [
+      [T('cancel'), closeModal],
+      [T('del'), () => this.remove(ids).catch(quiet), 'danger'],
+    ]);
+  },
+  async remove(ids) {
+    const { left = [], unsure } = await this.manage('delete', ids);
+    const gone = ids.filter((id) => !left.includes(id));
+    if (unsure) toast(T('aw_unsure'));
+    else if (gone.length) toast(`${gone.length} ${T('aw_deleted')}`);
+    if (left.length) toast(`${left.length} ${T('aw_left')}`, true);
+    if (!gone.length) return;
+    const shown = this.shown();
+    if (gone.some((id) => shown.has(id))) {
+      await loadProfile(profile.steamid, { fresh: true, must: 3 }); // A showcase lost its content.
+    } else {
+      // Only the "+ N" box changes, which needs nothing from Steam.
+      scene.artworks = Math.max(0, scene.artworks - gone.length);
+      drawList();
+      redraw();
+    }
+  },
+  askVisibility() {
+    if (busy) return;
+    const ids = [...this.selected];
+    const set = (action) => () => this.setVisibility(ids, action).catch(quiet);
+    modal(`${T('aw_see')} (${ids.length})`, [h('p', {}, T('ap_visibility'))], [
+      [T('cancel'), closeModal],
+      [T('v_hidden'), set('private')],
+      [T('v_friends'), set('friendsonly')],
+      [T('v_public'), set('public')],
+    ]);
+  },
+  async setVisibility(ids, action) {
+    await this.manage(action, ids);
+    const right = ids.every((id) => this.publicIds?.has(id) === (action === 'public'));
+    toast(T(right ? 'aw_changed' : 'aw_unsure'), !right);
+  },
+
+  async askUpload(queue = []) {
+    if (busy) return;
+    if (!profile) return toast(T('empty_title'), true);
+    const files = await pickFile('.png,.jpg,.jpeg,.gif', true);
+    const good = files.filter((f) => /\.(png|jpe?g|gif)$/i.test(f.name));
+    if (good.length < files.length) toast(T('aw_type'), true);
+    queue.push(...good.map((file) => ({ file, url: URL.createObjectURL(file), title: file.name.replace(/\.[^.]+$/, '') })));
+    if (queue.length) this.uploadDialog(queue);
+  },
+  uploadDialog(queue) {
+    const tick = (key, checked) => {
+      const input = h('input', { type: 'checkbox', checked });
+      return [input, h('label', { class: 'check' }, input, h('span', {}, T(key)))];
+    };
+    const [hide, hideRow] = tick('hide_title', true);
+    const [long, longRow] = tick('aw_long', true);
+    const [own, ownRow] = tick('ap_own', false);
+    const visibility = h('select', {}, ...['v_public', 'v_friends', 'v_hidden'].map((k, i) => h('option', { value: i }, T(k))));
+    visibility.value = settings.visibility;
+    const rows = h('div', { class: 'queue' });
+    const { limit } = KINDS.artwork;
+    const tooBig = h('p', { class: 'warn' }, T('aw_big'));
+    const over = (q) => q.file.size > limit;
+    const drawRows = () => rows.replaceChildren(...queue.map((q) => h('div', {}, h('img', { src: q.url, alt: '' }),
+      hide.checked ? h('span', {}, q.file.name) : h('input', { value: q.title, maxLength: 128, oninput: (e) => { q.title = e.target.value; } }),
+      h('small', { class: over(q) ? 'over' : '' }, mb(q.file.size)),
+      h('button', { class: 'ghost', title: T('remove'), 'aria-label': T('remove'), onclick: () => {
+        URL.revokeObjectURL(q.url);
+        queue.splice(queue.indexOf(q), 1);
+        drawRows();
+        gate();
+      } }, '✕'))));
+    hide.onchange = drawRows;
+    modal(T('aw_upload'), [rows, tooBig, hideRow, longRow, h('label', {}, h('span', {}, T('ap_visibility')), visibility), ownRow], [
+      [T('cancel'), closeModal],
+      [T('aw_add'), () => this.askUpload(queue).catch(fail)],
+      [T('aw_go'), () => this.upload(queue, {
+        hidden: hide.checked, long: long.checked, certified: own.checked, visibility: +visibility.value,
+      }).catch(quiet), 'accent gated'],
+    ]);
+    const gate = () => {
+      tooBig.hidden = !queue.some(over);
+      $$('#modal .gated').forEach((b) => { b.disabled = !own.checked || !queue.length || queue.some(over); });
+    };
+    own.onchange = gate;
+    drawRows();
+    gate();
+  },
+  async upload(queue, { hidden, long, certified, visibility }) {
+    if (busy) return;
+    busy = true;
+    const { steamid } = profile;
+    const files = [];
+    try {
+      for (const q of queue) {
+        const ext = q.file.name.split('.').pop().toLowerCase().replace('jpeg', 'jpg');
+        const { file } = await api(`out?name=own&ext=${ext}`, q.file);
+        files.push({ file, title: hidden ? INVISIBLE.art : q.title.trim() || INVISIBLE.art });
+      }
+    } finally {
+      busy = false;
+    }
+    const { done, error } = await steamJob(T('aw_upload'), 'upload', { batch: { steamid, files, visibility, long, certified } });
+    for (const q of queue) URL.revokeObjectURL(q.url);
+    if (done.length) toast(`${done.length} ${T('aw_uploaded')}`);
+    if (error && error !== 'Cancelled')
+      modal(T('r_failed'), [h('p', {}, `${done.length}/${files.length}`), h('p', { class: 'warn' }, error), reportLink()], [[T('close'), closeModal]]);
+    if (!done.length) return;
+    scene.artworks += done.length; // For the "+ N" box; nothing else on the profile changed.
+    redraw();
+    // Steam's list can lag behind, and hidden uploads are only in the signed-in one.
+    await new Promise((r) => setTimeout(r, 1500));
+    await this.load();
+  },
+};
+/** Errors of a job. Cancelling is not one. */
+const quiet = (e) => e?.message !== 'Cancelled' && fail(e);
+
+// ---- Tools ----
+
+const CODES = [
+  ['code_long', "$J('#image_width').val(1000).attr('id',''),$J('#image_height').val(1).attr('id','');", false],
+  ['code_ws', "$J('[name=consumer_app_id]').val(480);$J('[name=file_type]').val(0);$J('[name=visibility]').val(0);", true],
+];
+function drawTools() {
+  const row = (name, code, dead) => h('div', { class: 'copy' },
+    h('div', {}, name, code ? h('code', { title: code }, code) : null, dead ? h('span', { class: 'dead' }, T('code_dead')) : null),
+    h('button', { class: 'ghost', onclick: () => copy(code || '') }, T('copy')));
+  const invisible = (key, char, hex) => {
+    const el = row(`${T(key)} (${hex})`, '');
+    $('button', el).onclick = () => copy(char);
+    return el;
+  };
+  $('#invisibles').replaceChildren(
+    invisible('inv_art', INVISIBLE.art, 'U+00AD'),
+    invisible('inv_ws', INVISIBLE.workshop, 'U+3164'),
+    invisible('inv_box', INVISIBLE.box, 'U+2063'));
+  $('#codes').replaceChildren(...CODES.map(([key, code, dead]) => row(T(key), code, dead)),
+    h('button', { class: 'ghost', onclick: () => send('open', { url: 'https://steamcommunity.com/sharedfiles/edititem/767/3/' }) }, T('open_upload')));
+}
+
+async function showUploads() {
+  const list = await api('uploads').catch(() => []);
+  $('#uploads').replaceChildren(...list.filter((u) => u.kind === 'workshop').reverse().map((u) => h('li', {},
+    h('b', { title: u.id }, `${T(u.kind)} ${u.id}`),
+    h('button', { class: 'ghost', onclick: () => send('open', { url: `https://steamcommunity.com/sharedfiles/filedetails/?id=${u.id}` }) }, T('open')),
+    profile ? h('button', { class: 'ghost', onclick: () => modal(T('confirm_delete'), [], [
+      [T('cancel'), closeModal],
+      [T('del'), () => {
+        closeModal();
+        if (busy) return;
+        steamJob(T('del'), 'delete', { id: u.id, steamid: profile.steamid }).then(() => toast(T('deleted')), quiet).then(showUploads);
+      }, 'accent'],
+    ]) }, T('del')) : null)));
+}
+
+// ---- Dialog ----
+
+function modal(title, body, buttons) {
+  const box = $('#modal');
+  box.replaceChildren(h('h3', {}, title), ...body, h('div', { class: 'foot' },
+    ...buttons.map(([text, onclick, cls]) => h('button', { class: cls || 'ghost', onclick }, text))));
+  if (!box.open) box.showModal();
+}
+const closeModal = () => $('#modal').close();
+$('#modal').addEventListener('cancel', (e) => busy && e.preventDefault());
+// Lets go of a Steam page that was opened ahead of time and not needed.
+$('#modal').addEventListener('close', () => busy || $('#modal').open || send('cool'));
+
+const link = (text, url) => h('a', { onclick: () => send('open', { url }) }, text);
+
+// ---- Export and apply ----
+
+const fresh = () => design.showcases.filter((s) => s.kind !== 'existing');
+
+/** Builds the files of every new showcase. */
+async function buildAll(onProgress, only = null) {
+  scene.render(design.showcases, null);
+  await new Promise((ok) => requestAnimationFrame(ok));
+  scene.rest(true); // The preview would only slow the build down.
+  const list = fresh().filter((s) => s.kind !== 'infobox' && (!only || s === only));
+  const built = new Map();
+  for (const [i, sc] of list.entries()) {
+    const files = await buildShowcase(scene, sc, settings.rate, (p) => onProgress(i, list.length, p));
+    if (aborted) throw new Error('Cancelled');
+    if (files.some((f) => !f.fits)) throw new Error(`${T(sc.kind)} (${files.map((f) => mb(f.size)).join(', ')} / ${mb(KINDS[sc.kind].limit)}): ${T('too_big')}`);
+    built.set(sc, files);
+  }
+  drawList(); // Shows the finished sizes.
+  return built;
+}
+
+function progress(title) {
+  const text = h('p', {}, '');
+  modal(title, [h('div', { class: 'progress' }, h('i')), text], [[T('cancel'), () => {
+    aborted = true;
+    send('cancel');
+  }]]);
+  return (t) => { text.textContent = t; };
+}
+
+/** How to upload the saved files by hand, with the code for full height filled in. */
+function uploadNote(list) {
+  const steps = (key) => T(key);
+  return list.map((sc) => {
+    if (sc.kind === 'workshop') return `${T('workshop')}\n${steps('note_workshop')}`;
+    const title = JSON.stringify(titleOf(sc, INVISIBLE.art)).replace(/[^\x20-\x7e]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+    return `${T(sc.kind)}\n${steps('note_artwork')}\n\n${CODES[0][1]}$J('[name=title]').val(${title});`;
+  }).join('\n\n\n').replace(/\n/g, '\r\n');
+}
+
+/** Saves the finished files of every new showcase, or of `only` one. Needs no sign-in. */
+async function exportFiles(only = null) {
+  if (busy) return;
+  if (!fresh().some((s) => s.kind !== 'infobox')) return toast(T('no_new'), true);
+  busy = true;
+  aborted = false;
+  const say = progress(T('s_build'));
+  try {
+    const built = await buildAll((i, n, p) => say(`${i + 1}/${n}  ${Math.round(p * 100)}%`), only);
+    const names = [...built.values()].flat().map((f) => f.file);
+    const folder = (only ? only.kind + '-' : '') + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+    const note = uploadNote([...built.keys()]);
+    toast(`${T('saved_to')} ${await api('export?folder=' + folder, JSON.stringify({ files: names, note }))}`);
+  } catch (e) {
+    fail(e);
+  } finally {
+    busy = false;
+    closeModal();
+    redraw();
+  }
+}
+
+/** What Apply would change, compared with the live profile. */
+function changes() {
+  const items = {};
+  for (const kind of ['background', 'frame', 'avatar', 'mini']) {
+    const v = design[kind];
+    if (v?.defid) items[kind] = { appid: v.appid, type: v.type, image: v.image };
+  }
+  // Steam shows an animated avatar before a picture, so it has to go for the picture to be seen.
+  const picture = design.avatar?.own ? design.avatar.url.split('/').pop() : null;
+  if (picture && /\/images\/items\//.test(scene.liveAvatar || '')) items.avatar = 'none';
+  const order = design.showcases.filter((s) => s.kind === 'existing').map((s) => s.index);
+  const added = fresh();
+  const removed = existing.filter((e) => !order.includes(e.index));
+  const moved = order.some((v, i) => i && v < order[i - 1]);
+  return { items, picture, theme: design.theme, modifier: design.modifier && { id: design.modifier.id }, added, removed, moved, place: !!(added.length || removed.length || moved) };
+}
+
+const kindName = (kind) => T({ background: 'tab_background', frame: 'k_frame', avatar: 'k_avatar', mini: 'k_mini', theme: 'theme' }[kind]);
+
+/** Says why Steam would refuse this design, before anything is built or uploaded. */
+function roomProblem() {
+  const info = profile.showcases;
+  if (!info) return ''; // Private profile; Steam's own page decides later.
+  if (info.current.length !== existing.length) return T('no_match');
+  if (design.showcases.length > info.slots) return `${T('no_slots')} ${design.showcases.length} / ${info.slots}`;
+  for (const [kind, { steam }] of Object.entries(KINDS)) {
+    const count = design.showcases.filter((s) => (s.kind === 'existing' ? info.current[s.index]?.type === steam : s.kind === kind)).length;
+    const allowed = 1 + info.purchased.filter((p) => p.type === steam).length;
+    if (count > allowed) return { kind, steam };
+  }
+  return '';
+}
+
+/** The account may show only so many showcases of one kind; swapping the current one is the way out. */
+function offerReplace({ kind, steam }) {
+  const same = design.showcases.filter((s) => s.kind === 'existing' && profile.showcases.current[s.index]?.type === steam);
+  const old = same.find(isEmpty) || same.at(-1);
+  if (!old) return modal(T('r_failed'), [h('p', {}, `${T('no_type')} ${T(kind)}`)], [[T('close'), closeModal]]);
+  const swap = () => {
+    design.showcases = design.showcases.filter((s) => s !== old);
+    changed(true);
+    askApply();
+  };
+  if (isEmpty(old)) return swap(); // Nothing to lose, so no need to ask.
+  modal(T('ap_title'), [h('p', {}, `${T('has_type')} ${T(kind)}`)], [
+    [T('cancel'), closeModal],
+    [T('replace'), () => {
+      closeModal();
+      swap();
+    }, 'accent'],
+  ]);
+}
+
+function askApply() {
+  if (busy) return;
+  if (settling) return toast(T('settling'), true);
+  if (!profile) return toast(T('empty_title'), true);
+  const c = changes();
+  const equip = [...(c.picture ? [`${T('own_picture')}: ${design.avatar.name}`] : []), ...Object.keys(c.items).filter((k) => c.items[k] !== 'none').map((k) => `${kindName(k)}: ${design[k].name}`), ...(c.theme || c.modifier ? [`${T('theme')}: ${design.modifier?.name || c.theme}`] : [])];
+  if (!equip.length && !c.place) return toast(T('ap_same'));
+  if (c.added.length) {
+    const problem = roomProblem();
+    if (problem?.kind) return offerReplace(problem);
+    if (problem) return modal(T('r_failed'), [h('p', {}, problem)], [[T('close'), closeModal]]);
+  }
+  const hasFiles = c.added.some((s) => s.kind !== 'infobox');
+  const list = (key, names) => (names.length ? [h('p', {}, h('b', {}, T(key))), h('ul', {}, ...names.map((n) => h('li', {}, n)))] : []);
+  const own = h('input', { type: 'checkbox' });
+  const visibility = h('select', {}, ...['v_public', 'v_friends', 'v_hidden'].map((k, i) => h('option', { value: i }, T(k))));
+  visibility.value = settings.visibility;
+  const body = [
+    ...list('ap_equip', equip),
+    ...list('ap_upload', c.added.map((s) => T(s.kind))),
+    ...list('ap_removed', c.removed.map((e) => label({ kind: 'existing', index: e.index }))),
+    c.moved && !c.added.length ? h('p', {}, T('ap_order')) : null,
+    ...(hasFiles ? [
+      h('label', {}, h('span', {}, T('ap_visibility')), visibility),
+      c.added.some((s) => s.kind === 'workshop') ? h('p', { class: 'hint' }, T('ap_ws')) : null,
+      h('p', { class: 'hint' }, T('ap_note')),
+      h('label', { class: 'check' }, own, h('span', {}, T('ap_own'))),
+    ] : []),
+  ].filter(Boolean);
+  send('warm');
+  modal(T('ap_title'), body, [
+    [T('cancel'), closeModal],
+    [T('ap_go'), () => runApply(c, own.checked), 'accent gated'],
+  ]);
+  const gate = () => $$('#modal .gated').forEach((b) => { b.disabled = hasFiles && !own.checked; });
+  gate();
+  own.onchange = gate;
+  visibility.onchange = () => {
+    settings.visibility = +visibility.value;
+    saveSettings();
+  };
+}
+
+let report = () => {};
+let applying = null; // The run whose files are being built or uploaded.
+let buildError = null;
+let settling = false; // Applied, but the profile here is still the old one.
+async function runApply(c, certified) {
+  const run = applying = {};
+  buildError = null;
+  busy = true;
+  aborted = false;
+  const say = progress(T('ap_title'));
+  // Steam is signed in to and checked while the files are being built.
+  let files = '';
+  let steam = '';
+  const both = () => applying === run && say([files, steam].filter(Boolean).join('  ·  '));
+  report = (t) => { steam = t; both(); };
+  send('begin', { start: {
+    steamid: profile.steamid,
+    existing: (profile.showcases?.current || []).map((s) => s.type),
+    place: c.place,
+  } });
+  try {
+    const built = c.place ? await buildAll((i, n, p) => {
+      files = `${T('s_build')}  ${i + 1}/${n}  ${Math.round(p * 100)}%`;
+      both();
+    }) : new Map();
+    if (applying !== run) return; // Steam already ended it.
+    files = '';
+    send('apply', {
+      plan: {
+        steamid: profile.steamid,
+        items: c.items,
+        picture: c.picture,
+        theme: c.theme === 'Default' ? '' : c.theme,
+        modifier: c.modifier,
+        placeShowcases: c.place,
+        visibility: settings.visibility,
+        certified,
+        showcases: design.showcases.map((s) => s.kind === 'existing' ? { existing: s.index } : {
+          type: KINDS[s.kind].steam,
+          title: titleOf(s, INVISIBLE.box),
+          text: s.text || '',
+          files: (built.get(s) || []).map((f) => ({
+            slot: f.slot,
+            file: f.file,
+            title: s.kind === 'workshop' ? INVISIBLE.workshop.repeat(f.slot + 1) : titleOf(s, INVISIBLE.art),
+          })),
+        }),
+      },
+    });
+  } catch (e) {
+    if (applying !== run) return;
+    // Stops the Steam side too. Its answer ends the run, see finished().
+    buildError = e;
+    send('cancel');
+  }
+}
+
+/** Starts a job in the Steam window and waits for its answer. */
+let waiting = null;
+function steamJob(title, cmd, data) {
+  busy = true;
+  report = progress(title);
+  return new Promise((ok, no) => {
+    waiting = { ok, no };
+    send(cmd, data);
+  });
+}
+
+const reportLink = () => h('p', {}, h('a', { onclick: () => send('report') }, T('r_report')));
+
+let checking = false;
+function checkAccess() {
+  if (busy) return;
+  busy = checking = true;
+  report = progress(T('test_place'));
+  send('check');
+}
+
+function finished(msg) {
+  if (waiting) {
+    const { ok, no } = waiting;
+    waiting = null;
+    busy = false;
+    closeModal();
+    return msg.ok ? ok(msg.result) : no(new Error(msg.error));
+  }
+  if (checking) {
+    busy = checking = false;
+    if (msg.error === 'Cancelled') return closeModal();
+    return msg.ok
+      ? modal(T('test_place'), [h('p', {}, `${T('test_ok')} ${msg.result.checked}`)], [[T('close'), closeModal, 'accent']])
+      : modal(T('r_failed'), [h('p', { class: 'warn' }, msg.error), reportLink()], [[T('close'), closeModal]]);
+  }
+  if (!busy) {
+    // A plain sign-in, not an apply.
+    if (!msg.ok && msg.error !== 'Cancelled') fail(msg.error);
+    return;
+  }
+  busy = false;
+  applying = null;
+  aborted = true; // Ends a build that is still going.
+  redraw();
+  if (buildError) {
+    closeModal();
+    quiet(buildError);
+    buildError = null;
+    return;
+  }
+  if (!msg.ok) {
+    if (msg.error === 'Cancelled') return closeModal();
+    if (msg.error === 'PROFILE_CHANGED') {
+      closeModal();
+      loadProfile(profile.steamid, { fresh: true }).then((ok) => ok && !profile.stale && toast(T('profile_changed')));
+      return;
+    }
+    return modal(T('r_failed'), [h('p', {}, msg.error), h('p', { class: 'hint' }, T('r_retry')), reportLink()], [[T('close'), closeModal]]);
+  }
+  const r = msg.result;
+  const body = [];
+  const equip = r.equip || { done: [], missing: [], failed: [] };
+  const shop = (defid) => () => send('shop', { defid });
+  for (const kind of equip.missing)
+    body.push(h('p', {}, `${T('r_missing')} ${design[kind].name}. `, h('a', { onclick: shop(design[kind].defid) }, T('r_shop'))));
+  if (typeof r.picture === 'string') body.push(h('p', { class: 'warn' }, r.picture));
+  for (const text of equip.failed) body.push(h('p', { class: 'warn' }, text));
+  if (r.place_error)
+    body.push(h('p', { class: 'warn' }, `${T('r_place')} ${r.place_error}`), h('p', {}, link(T('r_place_open'), 'https://steamcommunity.com/my/edit/showcases')), reportLink());
+  if (r.warnings?.includes('infobox')) body.push(h('p', { class: 'warn' }, T('r_infobox')));
+  const good = !body.length;
+
+  // Only what Steam confirmed stops being a pending change.
+  for (const kind of equip.done) if (!design[kind]?.own) design[kind] = null;
+  if (r.picture === true) design.avatar = null;
+  settling = !!r.verifying;
+  saveDesign();
+  modal(T(good ? 'r_ok' : 'r_partly'), body, [
+    [T('view_profile'), () => send('open', { url: `https://steamcommunity.com/profiles/${profile.steamid}` })],
+    [T('close'), closeModal, 'accent'],
+  ]);
+  if (settling) return; // Loaded again once Steam shows the change.
+  loadProfile(profile.steamid, r.place_error && !equip.done.length && r.picture !== true ? {} : { fresh: true, must: 3 });
+}
+
+window.onRust = (msg) => {
+  switch (msg.ev) {
+    case 'step':
+      return report(`${T('s_' + msg.key)}  ${msg.detail}`);
+    case 'signed_in':
+      return busy ? undefined : toast(T('signed_in'));
+    case 'verified': {
+      if (!settling) return;
+      if (profile?.steamid !== msg.steamid) {
+        settling = false;
+        return;
+      }
+      if (msg.ok) design.showcases = [];
+      else toast(T('unverified'), true);
+      saveDesign();
+      return loadProfile(msg.steamid, { fresh: true, must: 3 }).finally(() => { settling = false; });
+    }
+    case 'signed_out':
+      return toast(T(msg.ok ? 'signed_out' : 'sign_out_failed'), !msg.ok);
+    case 'agreement':
+      toast(T('agreement'), true);
+      return send('open', { url: 'https://steamcommunity.com/sharedfiles/workshoplegalagreement' });
+    case 'done':
+      return finished(msg);
+    case 'update': {
+      const b = $('#update');
+      if (msg.state === 'none') return toast(T('up_to_date'));
+      if (msg.state === 'failed') {
+        b.hidden = true;
+        return fail(`${T('u_failed')}: ${msg.error}`);
+      }
+      b.hidden = false;
+      b.disabled = msg.state !== 'ready';
+      b.textContent = `${T(msg.state === 'ready' ? 'u_ready' : 'u_downloading')} ${msg.tag}`;
+    }
+  }
+};
+
+// ---- Wiring ----
+
+function drawStatic() {
+  translate();
+  layout();
+  drawFilters();
+  drawTools();
+  $('#sc-add').replaceChildren(...Object.keys(KINDS).map((k) =>
+    h('button', { onclick: () => addShowcase(k) }, '+ ' + T(k), h('small', {}, T('sub_' + k)))));
+  $('#about').textContent = `Ashwing ${boot.version} · Sklpp3r`;
+  if (profile) {
+    drawAnonymous();
+    drawThemes();
+    drawPicked();
+    drawList();
+    if (artworks.items) artworks.draw();
+  }
+}
+
+$('#rail').addEventListener('click', (e) => {
+  const tab = e.target.closest('[data-tab]');
+  if (tab) showTab(tab.dataset.tab);
+});
+$('#load').addEventListener('submit', (e) => {
+  e.preventDefault();
+  if ($('#address').value.trim()) loadProfile($('#address').value.trim(), { remember: true, fresh: true });
+});
+$('#zoom').addEventListener('click', (e) => {
+  if (!e.target.dataset.zoom) return;
+  zoom = e.target.dataset.zoom;
+  layout();
+});
+$('#aw-upload').onclick = () => artworks.askUpload().catch(fail);
+$('#aw-refresh').onclick = () => {
+  if (!profile) return toast(T('empty_title'), true);
+  if (!busy) artworks.manage(null).catch(quiet);
+};
+$('#refresh').onclick = () => refreshProfile().catch(fail);
+$('#reset').onclick = () => resetDesign().catch(fail);
+$('#anon').onclick = () => {
+  settings.anonymous = !settings.anonymous;
+  saveSettings();
+  drawAnonymous();
+};
+$('#sc-sizes').onclick = () => {
+  for (const sc of design.showcases) if (sc.kind !== 'existing' && sc.kind !== 'infobox') resetSize(sc);
+  changed(true);
+};
+$('#sizes').onclick = () => {
+  sizes = !sizes;
+  layout();
+};
+$('#full').onclick = () => setFull(true);
+$('#unfull').onclick = () => setFull(false);
+$('#export').onclick = () => exportFiles();
+$('#apply').onclick = askApply;
+$('#update').onclick = () => send('restart');
+addEventListener('keydown', (e) => e.key === 'Escape' && setFull(false));
+scene.onescape = () => setFull(false);
+scene.onsave = (id) => exportFiles(design.showcases.find((s) => s.id === id));
+scene.onpick = (id) => {
+  selected = id;
+  showTab('showcases');
+  drawList();
+  redraw();
+};
+new ResizeObserver(layout).observe($('#stage'));
+
+$('#bg-file').onclick = async () => {
+  const file = await pickFile();
+  if (!file) return;
+  try {
+    design.background = { url: await storeFile(file), name: file.name };
+    saveDesign();
+    backgrounds.mark();
+    applyBackground();
+  } catch (e) {
+    fail(e);
+  }
+};
+$('#bg-reset').onclick = () => {
+  design.background = null;
+  saveDesign();
+  backgrounds.mark();
+  applyBackground();
+};
+$('#th-owned').onclick = () => loadThemes().catch(quiet);
+$('#av-file').onclick = async () => {
+  const file = await pickFile('.png,.jpg,.jpeg,.gif,.webp');
+  if (!file) return;
+  try {
+    const image = await createImageBitmap(file);
+    const side = Math.min(image.width, image.height);
+    const canvas = h('canvas', { width: Math.min(512, side), height: Math.min(512, side) });
+    const ctx = canvas.getContext('2d');
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(image, (image.width - side) / 2, (image.height - side) / 2, side, side, 0, 0, canvas.width, canvas.height);
+    const blob = await still(canvas, 1e6); // Steam's limit for a profile picture is 1 MB.
+    design.avatar = { own: true, name: file.name, url: await api(`media?ext=${blob.type === 'image/png' ? 'png' : 'jpg'}`, blob) };
+    saveDesign();
+    avatars.mark();
+    applyAvatar();
+    toast(`${T('file_size')}: ${mb(blob.size)} / 1 MB`);
+  } catch (e) {
+    fail(e);
+  }
+};
+$('#av-reset').onclick = () => {
+  design[avatarKind] = null;
+  saveDesign();
+  avatars.mark();
+  applyAvatar();
+};
+for (const [id, key] of [['#tx-name', 'name'], ['#tx-summary', 'summary']])
+  $(id).oninput = (e) => {
+    design[key] = e.target.value;
+    saveDesign();
+    if (!profile) return;
+    scene.setTexts(design.name, design.summary);
+    redraw(); // The header may have changed height, which moves every crop.
+    drawMini();
+  };
+$('#tx-copy').onclick = () => copy($('#tx-summary').value);
+
+$('#hex-file').onclick = async () => {
+  const file = await pickFile('.png,.jpg,.jpeg,.gif');
+  if (!file) return;
+  try {
+    const ext = file.name.split('.').pop().toLowerCase().replace('jpeg', 'jpg');
+    const { file: name } = await api(`out?name=hexified&ext=${ext}`, await hexify(file));
+    toast(`${T('saved_to')} ${await api('export?folder=hexified', JSON.stringify({ files: [name] }))}`);
+  } catch (e) {
+    fail(e);
+  }
+};
+
+$('#set-lang').onchange = (e) => {
+  settings.lang = e.target.value;
+  LANG = settings.lang === 'tr' ? 1 : 0;
+  saveSettings();
+  drawStatic();
+  showTab('settings');
+};
+$('#set-fps').onchange = (e) => {
+  settings.rate = +e.target.value;
+  saveSettings();
+};
+$('#set-update').onchange = (e) => {
+  settings.auto_update = e.target.checked;
+  saveSettings();
+};
+$('#login').onclick = () => send('login');
+$('#check-place').onclick = checkAccess;
+$('#logout').onclick = () => send('logout');
+$('#check-update').onclick = () => send('update');
+$('#repo').onclick = () => send('open', { url: boot.repo });
+
+(async () => {
+  boot = await api('boot');
+  settings = boot.settings;
+  if (!settings.lang) settings.lang = navigator.language.startsWith('tr') ? 'tr' : 'en';
+  LANG = settings.lang === 'tr' ? 1 : 0;
+  if (boot.design?.showcases) design = { ...blank(), ...boot.design };
+  $('#set-lang').value = settings.lang;
+  $('#set-fps').value = settings.rate;
+  $('#set-update').checked = settings.auto_update;
+  drawStatic();
+  drawAnonymous();
+  layout();
+  showTab('background');
+  if (settings.last_profile) {
+    $('#address').value = settings.last_profile;
+    loadProfile(settings.last_profile, { remember: true });
+  }
+})().catch(fail);
