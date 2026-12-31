@@ -80,6 +80,9 @@ pub struct Start {
 #[derive(Deserialize)]
 pub struct Manage {
     steamid: String,
+    /// "workshop", or artwork when empty.
+    #[serde(default)]
+    kind: String,
     action: Option<String>,
     #[serde(default)]
     ids: Vec<String>,
@@ -562,7 +565,18 @@ impl Session {
         {
             return Err("Bad request".into());
         }
+        let workshop = m.kind == "workshop";
+        if workshop && !matches!(action, None | Some("delete")) {
+            return Err("Bad request".into());
+        }
         self.is_me(self.sign_in_at(WALL_PAGE)?, &m.steamid)?;
+        if workshop && action.is_some() {
+            return self.delete_pieces(&m);
+        }
+        if workshop {
+            self.step("shop", "");
+            return self.run_manage(json!({ "steamid": m.steamid, "kind": m.kind }));
+        }
         self.step(if action == Some("delete") { "delete" } else { "artworks" }, "");
         let result = self.run_manage(json!({ "steamid": m.steamid, "action": action, "ids": m.ids, "apps": m.apps, "hidden": m.hidden }))?;
         if let (Some("delete"), Some(left)) = (action, result["left"].as_array()) {
@@ -571,6 +585,38 @@ impl Session {
             }
         }
         Ok(result)
+    }
+
+    /// Deletes Workshop items one after another. Reports what is left even when it stops half way.
+    fn delete_pieces(&self, m: &Manage) -> Res<Value> {
+        self.step("delete", "");
+        self.connect_client()?;
+        let mut left = Vec::new();
+        let mut error = Value::Null;
+        for (i, id) in m.ids.iter().enumerate() {
+            self.step("delete", format!("{}/{}", i + 1, m.ids.len()));
+            // Pieces of a showcase are all in one app. Items of real games name theirs.
+            let app = m.apps.get(id).and_then(|a| a.parse::<u32>().ok()).filter(|a| *a != 480);
+            let reply = self.client(json!({ "op": "delete", "steamid": m.steamid, "id": id, "appid": app }));
+            let result = match &reply {
+                Ok(done) if done["result"] == 9 => Ok(()), // Already gone.
+                Ok(done) => accepted(done),
+                Err(e) => Err(e.clone()),
+            };
+            match result {
+                Ok(()) => forget(id),
+                Err(e) => {
+                    error = json!(e);
+                    left.push(id);
+                    // Without a connection, or when Steam wants a break, the others would fail too.
+                    if reply.map_or(true, |r| r["result"] == 84) {
+                        left.extend(&m.ids[i + 1..]);
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(json!({ "left": left, "error": error }))
     }
 
     /// Uploads files one after another. Reports what went up even when a later one fails.

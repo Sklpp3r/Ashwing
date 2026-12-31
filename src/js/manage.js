@@ -11,13 +11,17 @@ let form = null;
 const wall = (page) => `/profiles/${P.steamid}/images/?p=${page}&sort=newestfirst&view=grid`;
 const parse = (html) => new DOMParser().parseFromString(html, 'text/html');
 const formOf = (doc) => doc.querySelector('#BatchScreenshotManagement');
-const read = async (page) => {
-  const res = await fetch(wall(page), { cache: 'no-store' });
+const read = async (page, address = wall) => {
+  const res = await fetch(address(page), { cache: 'no-store' });
   if (res.status === 429) throw new Error('Steam is rate limiting requests. Wait a few minutes and try again.');
   if (!res.ok) throw new Error(`Steam did not show your artwork (${res.status}).`);
   return res.text();
 };
 
+if (P.kind === 'workshop') {
+  const shop = (page) => `/profiles/${P.steamid}/myworkshopfiles/?browsefilter=myfiles&p=${page}&numperpage=30`;
+  return { items: await readAllWalls((page) => read(page, shop), readShop, 30) };
+}
 if (!P.action) return { items: await readAllWalls(read) };
 
 // The page this runs on usually has the form already.

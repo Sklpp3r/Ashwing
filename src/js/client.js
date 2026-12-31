@@ -178,7 +178,7 @@ if (P.op === 'publish') {
   return { result: body.num(1, 2), id: body.id(2), agreement: body.num(3) === 1 };
 }
 if (P.op === 'delete') {
-  const { result } = await call(SERVICE_CALL, [[1, 'f', P.id]], 'PublishedFile.Delete#1');
+  const { result } = await call(SERVICE_CALL, [[1, 'f', P.id], ...(P.appid ? [[5, 'v', P.appid]] : [])], 'PublishedFile.Delete#1');
   return { result };
 }
 throw new Error('Unknown step');

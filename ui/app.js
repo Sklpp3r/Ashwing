@@ -85,7 +85,7 @@ function showTab(name) {
   $$('#side section').forEach((s) => s.classList.toggle('on', s.dataset.panel === name));
   if (name === 'background') backgrounds.start();
   if (name === 'avatar') avatars.start();
-  if (name === 'artworks') artworks.start();
+  if (name === 'artworks') library.start();
   if (name === 'tools') showUploads();
 }
 
@@ -206,6 +206,7 @@ async function readProfile(address, { remember = false, fresh = false, must = 0,
       if (profile === p) drawMini();
     }, () => {});
     artworks.profileLoaded();
+    workshop.profileLoaded();
     return true;
   } catch (e) {
     drawWho();
@@ -450,6 +451,9 @@ function drawFilters() {
     drawFilters();
     backgrounds.reload();
   });
+  $('#aw-upload').hidden = library !== artworks;
+  $('#aw-hint').textContent = library.T('hint');
+  chips($('#aw-kind'), [[artworks, 'aw_title'], [workshop, 'ws_title']], library, showLibrary);
   chips($('#av-kind'), [['frame', 'k_frame'], ['avatar', 'k_avatar'], ['mini', 'k_mini']], avatarKind, (v) => {
     avatarKind = v;
     avatars.cls = AVATAR_KINDS[v];
@@ -757,11 +761,14 @@ function editor(sc) {
   const more = sc.kind === 'artwork' ? scene.moreArtworks(design.showcases) : 0;
   if (more)
     box.append(h('p', { class: 'hint' }, h('b', {}, `+ ${more}`), ` ${T('more_box')} `,
-      h('a', { onclick: () => showTab('artworks') }, T('my_artwork'))));
+      h('a', { onclick: () => {
+        showLibrary(artworks);
+        showTab('artworks');
+      } }, T('my_artwork'))));
   return box;
 }
 
-// ---- My artwork ----
+// ---- My artwork and my Workshop ----
 
 const artworks = {
   owner: '', // SteamID the list belongs to
@@ -769,8 +776,14 @@ const artworks = {
   publicIds: null, // Known only after a signed-in list, which also holds hidden artwork.
   selected: new Set(),
   run: 0,
+  loading: '', // SteamID whose list is on its way
 
-  isOpen: () => $('[data-panel=artworks]').classList.contains('on'),
+  kind: 'artworks',
+  /** Texts that name the thing itself. */
+  T: (key) => T(`aw_${key}`),
+  isOpen() {
+    return library === this && $('[data-panel=artworks]').classList.contains('on');
+  },
   shown: () => new Set((profile?.showcases?.current || []).flatMap((c) => c.files)),
 
   profileLoaded() {
@@ -783,12 +796,14 @@ const artworks = {
   start() {
     if (!profile) return this.draw(T('empty_title'));
     if (this.items) return this.draw();
+    if (this.loading === profile.steamid) return this.draw(T('loading'));
     this.load();
   },
+  pages: (getPage) => readAllWalls(getPage),
   /** The public list needs no sign-in. */
   readPublic(steamid) {
-    return readAllWalls(async (page) => {
-      const res = await fetch(`/api/artworks?id=${steamid}&p=${page}`);
+    return this.pages(async (page) => {
+      const res = await fetch(`/api/${this.kind}?id=${steamid}&p=${page}`);
       const text = await res.text();
       if (!res.ok) throw new Error(text);
       return text;
@@ -797,6 +812,7 @@ const artworks = {
   async load() {
     const run = ++this.run;
     const { steamid } = profile;
+    this.loading = steamid;
     if (!this.items) this.draw(T('loading'));
     try {
       const items = await this.readPublic(steamid);
@@ -808,6 +824,8 @@ const artworks = {
       else this.draw(/rate limit/i.test(e.message) ? T('aw_limited') : e.message);
       if (/rate limit|not be reached/i.test(e.message))
         setTimeout(() => run === this.run && profile?.steamid === steamid && this.isOpen() && this.load(), 65000);
+    } finally {
+      if (this.loading === steamid) this.loading = '';
     }
   },
   set(steamid, items, publicIds = null) {
@@ -820,7 +838,7 @@ const artworks = {
   /** Reads the full list, hidden artwork included, in the signed-in Steam window. */
   async readAll() {
     const { steamid } = profile;
-    const { items } = await steamJob(T('tab_artworks'), 'manage', { batch: { steamid } });
+    const { items } = await steamJob(this.T('title'), 'manage', { batch: { steamid, kind: this.kind } });
     const open = await this.details(items.map((i) => i.id)).catch(() => null);
     if (profile?.steamid === steamid)
       this.set(steamid, items, open && new Set([...open].filter(([, d]) => d.public).map(([id]) => id)));
@@ -828,12 +846,13 @@ const artworks = {
   /** Deletes or hides the chosen ones. */
   change(action, ids) {
     const apps = Object.fromEntries(this.items.filter((i) => ids.includes(i.id)).map((i) => [i.id, String(i.appid || 767)]));
-    return steamJob(T(action === 'delete' ? 'del' : 'tab_artworks'), 'manage', { batch: { steamid: profile.steamid, action, ids, apps, hidden: ids.filter((id) => !this.publicIds?.has(id)) } });
+    return steamJob(action === 'delete' ? T('del') : this.T('title'), 'manage', { batch: { steamid: profile.steamid, kind: this.kind, action, ids, apps, hidden: ids.filter((id) => !this.publicIds?.has(id)) } });
   },
   /** What Steam shows everybody about these, by id. Not part of its request limit. */
   details: async (ids) => new Map((await api('details', JSON.stringify(ids))).map((d) => [d.id, d])),
 
   draw(message) {
+    if (library !== this) return; // The other list is on screen.
     const items = message ? [] : this.items || [];
     const shown = this.shown();
     const pick = (list) => () => {
@@ -842,13 +861,15 @@ const artworks = {
     };
     $('#aw-select').replaceChildren(...(items.length ? [
       h('button', { onclick: pick(items) }, T('aw_all')),
-      shown.size ? h('button', { onclick: pick(items.filter((i) => !shown.has(i.id))) }, T('aw_unused')) : '',
+      shown.size ? h('button', { onclick: pick(items.filter((i) => !shown.has(i.id) && !this.game(i))) }, T('aw_unused')) : '',
       this.selected.size ? h('button', { onclick: pick([]) }, T('aw_clear')) : '',
     ] : []));
     $('#aw-grid').replaceChildren(...items.map((i) => this.card(i, shown)));
-    if (!items.length) $('#aw-grid').append(h('div', { class: 'more' }, message || T('aw_none')));
+    if (!items.length) $('#aw-grid').append(h('div', { class: 'more' }, message || this.T('none')));
     this.drawPicked();
   },
+  /** The game a Workshop item was made for. Pieces made for a profile have none. */
+  game: () => '',
   card(item, shown) {
     // Steam's small version of a very tall image is unreadable, so those load at their own width.
     const src = item.image && `${item.image}?imw=268${item.long ? '' : '&imh=268&ima=fit&impolicy=Letterbox'}`;
@@ -861,14 +882,14 @@ const artworks = {
     } }, src ? h('img', { loading: 'lazy', decoding: 'async', alt: '', src }) : null,
       h('div', { class: 'tick' }), h('i', { class: 'go', title: T('open') }, '↗'),
       hidden ? h('b', { class: 'dim' }, T('aw_hidden')) : null,
-      shown.has(item.id) ? h('b', {}, T('aw_shown')) : null);
+      shown.has(item.id) ? h('b', {}, T('aw_shown')) : this.game(item) ? h('b', { title: this.game(item) }, this.game(item)) : null);
   },
   drawPicked() {
     const bar = $('#aw-picked');
     bar.hidden = !this.selected.size;
     if (bar.hidden) return;
     bar.replaceChildren(h('div', {}, h('b', {}, `${this.selected.size} ${T('aw_selected')}`)),
-      h('button', { class: 'ghost', onclick: () => this.askVisibility() }, T('aw_see')),
+      this === artworks ? h('button', { class: 'ghost', onclick: () => this.askVisibility() }, T('aw_see')) : '',
       h('button', { class: 'danger', onclick: () => this.askDelete() }, T('del')));
   },
 
@@ -878,8 +899,10 @@ const artworks = {
     const shown = this.shown();
     const used = ids.filter((id) => shown.has(id)).length;
     send('warm', { page: 'wall' }); // Opens Steam while the question is being read.
+    const games = this.items.filter((i) => ids.includes(i.id) && this.game(i));
     modal(T('aw_delete_title'), [
-      h('p', {}, `${ids.length} ${T('aw_delete_text')}`),
+      h('p', {}, `${ids.length} ${this.T('delete_text')}`),
+      ...(games.length ? [h('p', { class: 'warn' }, `${games.length} ${T('ws_delete_games')} ${[...new Set(games.map((i) => this.game(i)))].join(', ')}`)] : []),
       ...(used ? [h('p', { class: 'warn' }, `${used} ${T('aw_delete_shown')}`)] : []),
     ], [
       [T('cancel'), closeModal],
@@ -888,21 +911,23 @@ const artworks = {
   },
   async remove(ids) {
     const { steamid } = profile;
-    const { left = [], unsure } = (await this.change('delete', ids)) || {};
+    const { left = [], unsure, error } = (await this.change('delete', ids)) || {};
     ids = ids.filter((id) => !left.includes(id));
     if (profile?.steamid !== steamid) return;
     // Steam took the request, so they disappear here at once. Whether it kept its word is checked after.
     const before = this.items;
     const seen = ids.filter((id) => this.publicIds?.has(id));
     this.set(steamid, before.filter((i) => !ids.includes(i.id)), this.publicIds);
-    if (left.length) toast(`${left.length} ${T('aw_left')}`, true);
+    if (error === 'Cancelled' && !ids.length) return;
+    if (left.length && error !== 'Cancelled') toast(`${left.length} ${this.T('left')}${error ? `. ${error}` : ''}`, true);
     else if (unsure) toast(T('aw_unsure'), true);
-    else toast(`${ids.length} ${T('aw_deleted')}`);
+    else toast(`${ids.length} ${this.T('deleted')}`);
+    if (!ids.length) return;
     this.checkGone(steamid, before.filter((i) => seen.includes(i.id)));
     const shown = this.shown();
     if (ids.some((id) => shown.has(id))) {
       retryLater(steamid, 3, 3); // A showcase lost its content. Steam needs a moment to show that.
-    } else {
+    } else if (this === artworks) {
       // Only the "+ N" box changes, which needs nothing from Steam.
       scene.artworks = Math.max(0, scene.artworks - ids.length);
       drawList();
@@ -920,7 +945,7 @@ const artworks = {
     if (this.owner !== steamid || !this.items) return;
     const known = new Set(this.items.map((i) => i.id));
     this.set(steamid, [...items.filter((i) => !known.has(i.id)), ...this.items], this.publicIds);
-    toast(`${items.length} ${T('aw_left')}`, true);
+    toast(`${items.length} ${this.T('left')}`, true);
   },
   askVisibility() {
     if (busy) return;
@@ -1026,6 +1051,22 @@ const artworks = {
       this.publicIds && new Set([...this.publicIds, ...done.filter((id) => known.get(id)?.public)]));
   },
 };
+/** The same list for Workshop items. */
+const workshop = Object.assign(Object.create(artworks), {
+  selected: new Set(),
+  kind: 'workshop',
+  T: (key) => T(`ws_${key}`),
+  pages: (getPage) => readAllWalls(getPage, readShop, 30),
+  game: (item) => (item.appid === PIECE_APP ? '' : item.app || item.appid),
+});
+let library = artworks; // The one on screen
+function showLibrary(which) {
+  if (library === which) return;
+  library = which;
+  drawFilters();
+  if (library.isOpen()) library.start();
+}
+
 /** Errors of a job. Cancelling is not one. */
 const quiet = (e) => e?.message !== 'Cancelled' && fail(e);
 
@@ -1459,7 +1500,7 @@ function drawStatic() {
     drawThemes();
     drawPicked();
     drawList();
-    if (artworks.items) artworks.draw();
+    if (library.items) library.draw();
   }
 }
 
@@ -1479,7 +1520,7 @@ $('#zoom').addEventListener('click', (e) => {
 $('#aw-upload').onclick = () => artworks.askUpload().catch(fail);
 $('#aw-refresh').onclick = () => {
   if (!profile) return toast(T('no_profile'), true);
-  if (!busy) artworks.readAll().catch(quiet);
+  if (!busy) library.readAll().catch(quiet);
 };
 $('#refresh').onclick = () => refreshProfile().catch(fail);
 $('#reset').onclick = () => resetDesign().catch(fail);

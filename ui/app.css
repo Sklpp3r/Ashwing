@@ -100,7 +100,7 @@ label.check > span { margin: 0; color: inherit; }
 .item i, .item em, .item b { position: absolute; font-style: normal; font-weight: 500; font-size: 11px; line-height: 18px; padding: 0 8px; border-radius: 99px; background: #0c0e10c8; color: var(--text); }
 .item i { top: 7px; right: 7px; font-size: 9px; }
 .item em { top: 7px; left: 7px; font-variant-numeric: tabular-nums; }
-.item b { bottom: 7px; right: 7px; }
+.item b { bottom: 7px; right: 7px; max-width: 58%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .item b.dim { left: 7px; right: auto; color: var(--dim); }
 .item .tick { position: absolute; top: 8px; left: 8px; width: 20px; height: 20px; border-radius: 50%; border: 2px solid #ffffffb0; background: #0c0e1080; }
 .item.on .tick { background: var(--cyan) center/12px no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%2304262a' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m2 6 3 3 5-6'/%3E%3C/svg%3E"); border-color: var(--cyan); }

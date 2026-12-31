@@ -124,7 +124,8 @@ fn route(req: &Request<Vec<u8>>) -> net::Res<Response<Body>> {
         }
         "/api/profile" => as_json(&net::profile(q("q"), q("fresh") == "1")?),
         "/api/mini" => reply(200, "application/json", net::miniprofile(q("id"), q("fresh") == "1")?),
-        "/api/artworks" => reply(200, mime("a.html"), net::artworks(q("id"), num("p"))?),
+        "/api/artworks" => reply(200, mime("a.html"), net::uploads(q("id"), num("p"), false)?),
+        "/api/workshop" => reply(200, mime("a.html"), net::uploads(q("id"), num("p"), true)?),
         "/api/items" => reply(
             200,
             "application/json",

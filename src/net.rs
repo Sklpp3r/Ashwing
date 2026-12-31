@@ -355,15 +355,17 @@ pub fn miniprofile(steamid: &str, fresh: bool) -> Res<Vec<u8>> {
     Ok(keep(&format!("mini {id}"), fresh, || community(&url, 1 << 20))?.data)
 }
 
-/// One page of the public "Artwork" list of an account.
-pub fn artworks(steamid: &str, page: u32) -> Res<Vec<u8>> {
+/// One page of the public "Artwork" or "Workshop items" list of an account.
+pub fn uploads(steamid: &str, page: u32, workshop: bool) -> Res<Vec<u8>> {
     if steamid.len() != 17 || !steamid.bytes().all(|b| b.is_ascii_digit()) {
         return Err("Bad SteamID".into());
     }
-    community(
-        &format!("https://steamcommunity.com/profiles/{steamid}/images/?p={page}&sort=newestfirst&view=grid"),
-        16 << 20,
-    )
+    let list = if workshop {
+        format!("myworkshopfiles/?p={page}&numperpage=30")
+    } else {
+        format!("images/?p={page}&sort=newestfirst&view=grid")
+    };
+    community(&format!("https://steamcommunity.com/profiles/{steamid}/{list}"), 16 << 20)
 }
 
 /// Sends a file to the storage address Steam handed out for it.
