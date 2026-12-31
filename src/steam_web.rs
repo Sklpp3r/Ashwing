@@ -19,7 +19,11 @@ use tao::event_loop::EventLoopProxy;
 pub enum Signal {
     Loaded(String),
     Message(String),
+    /// The user closed the Steam window.
     Closed,
+    Opened,
+    /// The Steam window could not be made.
+    Failed,
 }
 
 pub struct Session {
@@ -28,6 +32,8 @@ pub struct Session {
     pub cancel: Arc<AtomicBool>,
     /// A page that finished loading while something else was being waited for.
     pub loaded: RefCell<Option<String>>,
+    /// The step shown now, to show it again after a wait.
+    pub last: RefCell<(String, String)>,
 }
 
 #[derive(Deserialize)]
@@ -100,24 +106,29 @@ struct PlanFile {
 
 /// Uploads made since the program started, by prepared file. File names contain a hash of the
 /// content, so the same image is recognised again and a retry skips what already went up.
-static SENT: std::sync::Mutex<std::collections::BTreeMap<String, String>> =
+static SENT: std::sync::Mutex<std::collections::BTreeMap<String, (String, Instant)>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 fn sent(file: &str, visibility: i32) -> Option<String> {
     let known = SENT.lock().ok()?.get(file).cloned();
-    let id = known.or_else(|| store::uploads().into_iter().rev().find(|u| u.file == file).map(|u| u.id))?;
+    if let Some((id, at)) = &known {
+        if at.elapsed() < Duration::from_secs(600) {
+            return Some(id.clone());
+        }
+    }
+    let id = known.map(|k| k.0).or_else(|| store::uploads().into_iter().rev().find(|u| u.file == file).map(|u| u.id))?;
     // The user may have deleted it on Steam since. Only public items can be checked from outside.
     if visibility == 0 && crate::net::file_gone(&id) {
         forget(&id);
         return None;
     }
-    SENT.lock().ok()?.insert(file.into(), id.clone());
+    SENT.lock().ok()?.insert(file.into(), (id.clone(), Instant::now()));
     Some(id)
 }
 
 fn remember(kind: &str, file: &str, id: &str) {
     if let Ok(mut map) = SENT.lock() {
-        map.insert(file.into(), id.into());
+        map.insert(file.into(), (id.into(), Instant::now()));
     }
     store::edit_uploads(|l| l.push(store::Upload { id: id.into(), kind: kind.into(), file: file.into() }));
 }
@@ -125,15 +136,16 @@ fn remember(kind: &str, file: &str, id: &str) {
 /// Forgets an upload the user removed.
 pub fn forget(id: &str) {
     if let Ok(mut map) = SENT.lock() {
-        map.retain(|_, v| v != id);
+        map.retain(|_, v| v.0 != id);
     }
     store::edit_uploads(|l| l.retain(|u| u.id != id));
 }
 
-/// Set while the Steam window has ACCOUNT_PAGE open for a job that has not started yet.
+/// Set while the Steam window has SHOWCASE_PAGE open for a job that has not started yet.
 pub static WARM: AtomicBool = AtomicBool::new(false);
 /// Shows who is signed in. Not the profile itself, because Steam limits how often that is opened.
 pub const ACCOUNT_PAGE: &str = "https://steamcommunity.com/my/images/";
+pub const SHOWCASE_PAGE: &str = "https://steamcommunity.com/my/edit/showcases";
 const CANCELLED: &str = "Cancelled";
 const MY_WORKSHOP: u32 = 12;
 
@@ -163,13 +175,23 @@ fn base64(data: &[u8]) -> String {
     out
 }
 
+enum Page {
+    Ready(String),
+    /// Steam answered with its "too many requests" page.
+    Limited,
+    /// Nothing came at all.
+    Silent,
+}
+
 impl Session {
     fn ui(&self, message: Value) {
         let _ = self.proxy.send_event(Ev::ui(message));
     }
 
     fn step(&self, key: &str, detail: impl Into<String>) {
-        self.ui(json!({ "ev": "step", "key": key, "detail": detail.into() }));
+        let detail = detail.into();
+        self.ui(json!({ "ev": "step", "key": key, "detail": detail }));
+        self.last.replace((key.into(), detail));
     }
 
     fn send(&self, cmd: SteamCmd) -> Res<()> {
@@ -208,20 +230,69 @@ impl Session {
         Ok(None)
     }
 
+    /// Makes sure the Steam window exists.
+    fn open(&self) -> Res<()> {
+        for _ in 0..8 {
+            self.send(SteamCmd::Open)?;
+            let until = Instant::now() + Duration::from_secs(20);
+            loop {
+                match self.next(until)? {
+                    Some(Signal::Opened) => return Ok(()),
+                    Some(Signal::Failed) | None => break,
+                    Some(_) => {}
+                }
+            }
+            self.pause(800)?;
+        }
+        Err("The Steam window could not be opened. Close Ashwing and start it again.".into())
+    }
+
+    /// Opens a page. Waits when Steam limits requests, and once starts over with a new window when
+    /// the old one no longer reacts.
     fn goto(&self, url: &str) -> Res<String> {
+        let mut renewed = false;
+        for _ in 0..8 {
+            match self.load(url)? {
+                Page::Ready(url) => return Ok(url),
+                Page::Limited => {
+                    crate::net::limited();
+                    self.ui(json!({ "ev": "step", "key": "limited", "detail": "" }));
+                    self.pause(45_000)?;
+                    let (key, detail) = self.last.borrow().clone();
+                    self.ui(json!({ "ev": "step", "key": key, "detail": detail }));
+                }
+                Page::Silent if !renewed => {
+                    renewed = true;
+                    self.send(SteamCmd::Close)?;
+                    self.pause(2000)?;
+                    self.open()?;
+                }
+                Page::Silent => return Err("Steam's page did not load in time. Check your connection and try again.".into()),
+            }
+        }
+        Err(crate::net::RATE_LIMIT.into())
+    }
+
+    fn load(&self, url: &str) -> Res<Page> {
         while self.rx.try_recv().is_ok() {}
         self.loaded.take();
         // The page being left may still report itself as ready, so it is marked to tell them apart.
         self.send(SteamCmd::Eval("window.__left=true".into()))?;
         self.send(SteamCmd::Nav(url.into()))?;
-        let late = "Steam's page did not load in time.";
         let until = Instant::now() + Duration::from_secs(60);
-        self.wait_loaded(60)?.ok_or(late)?;
+        if self.wait_loaded(45)?.is_none() {
+            return Ok(Page::Silent);
+        }
+        let js = "if(window.__left)return '';const t=document.body?document.body.innerText:'';\
+                  return [location.href,t.length<3000&&/too many requests/i.test(t)]";
         while Instant::now() < until {
-            match self.eval("return window.__left?'':location.href", 5) {
-                Ok(Value::String(open)) if !open.is_empty() => {
+            match self.eval(js, 5) {
+                Ok(Value::Array(page)) => {
                     self.loaded.take();
-                    return Ok(open);
+                    return Ok(match page[1] == true {
+                        true => Page::Limited,
+                        false => Page::Ready(page[0].as_str().unwrap_or("").into()),
+                    });
                 }
                 Ok(_) => {
                     self.wait_loaded(2)?;
@@ -230,7 +301,7 @@ impl Session {
                 Err(_) => self.pause(200)?,
             }
         }
-        Err(late.into())
+        Ok(Page::Silent)
     }
 
     /// Runs an async function body in the page, once its own scripts have run, and returns its result.
@@ -253,7 +324,7 @@ impl Session {
                     until = until.min(Instant::now() + Duration::from_secs(3));
                     continue;
                 }
-                Signal::Closed => continue,
+                _ => continue,
             };
             let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
             if v["n"] != id.as_str() {
@@ -270,8 +341,13 @@ impl Session {
 
     /// Makes sure somebody is signed in and returns their SteamID64.
     pub fn sign_in(&self) -> Res<String> {
+        self.sign_in_at(ACCOUNT_PAGE)
+    }
+
+    /// The same on a page the job needs anyway, which saves a request.
+    fn sign_in_at(&self, page: &str) -> Res<String> {
         self.step("session", "");
-        self.send(SteamCmd::Open)?;
+        self.open()?;
         // The page may already be open or on its way, asked for while the user was still deciding.
         let mut url = String::new();
         if WARM.swap(false, Ordering::Relaxed) {
@@ -281,9 +357,13 @@ impl Session {
                 Err(e) if e == CANCELLED => return Err(e),
                 _ => url = self.wait_loaded(20)?.unwrap_or_default(),
             }
+            // Anything but a signed-in page is opened again the careful way.
+            if !matches!(self.eval("return !!window.g_steamID", 5), Ok(Value::Bool(true))) {
+                url.clear();
+            }
         }
         if url.is_empty() {
-            url = self.goto(ACCOUNT_PAGE)?;
+            url = self.goto(page)?;
         }
         let mut shown = false;
         let until = Instant::now() + Duration::from_secs(600);
@@ -323,9 +403,17 @@ impl Session {
         let _ = std::fs::write(store::sub("report").join(file), text);
     }
 
+    /// Opens Steam's showcase page unless it is still open.
+    fn show_showcases(&self) -> Res<()> {
+        if self.eval("return location.pathname.includes('/edit/showcases')", 20)? != true {
+            self.goto(SHOWCASE_PAGE)?;
+        }
+        Ok(())
+    }
+
     /// Opens Steam's showcase page and checks that it can be filled in, without changing anything.
     fn check_page(&self, steamid: &str, info: &Value) -> Res<Value> {
-        self.goto("https://steamcommunity.com/my/edit/showcases")?;
+        self.show_showcases()?;
         let params = json!({ "steamid": steamid, "info": info, "showcases": [], "dry": true });
         let js = include_str!("js/place.js").replacen("__PARAMS__", &params.to_string(), 1);
         let result = self.eval(&js, 60);
@@ -340,7 +428,7 @@ impl Session {
 
     /// The "Test showcase access" button.
     pub fn check(&self) -> Res<Value> {
-        let id = self.sign_in()?;
+        let id = self.sign_in_at(SHOWCASE_PAGE)?;
         self.step("check", "");
         let info = crate::net::showcases(&id)?;
         let found = self.check_page(&id, &info)?;
@@ -439,7 +527,11 @@ impl Session {
     }
 
     fn sign_in_as(&self, steamid: &str) -> Res<()> {
-        if self.sign_in()? != steamid {
+        self.is_me(self.sign_in()?, steamid)
+    }
+
+    fn is_me(&self, id: String, steamid: &str) -> Res<()> {
+        if id != steamid {
             return Err("You are signed in to a different account than the profile you loaded.".into());
         }
         Ok(())
@@ -450,20 +542,6 @@ impl Session {
         self.sign_in_as(steamid)?;
         self.step("themes", "");
         self.eval(&format!("{}\n{}", include_str!("js/session.js"), include_str!("js/themes.js")), 60)
-    }
-
-    /// The colours of a game profile, owned or not. Never asks for a sign-in; says if one is needed.
-    pub fn theme_colors(&self, steamid: &str, appid: u64, kind: u64) -> Res<Value> {
-        if steamid.len() != 17 || !steamid.bytes().all(|b| b.is_ascii_digit()) {
-            return Err("Bad SteamID".into());
-        }
-        self.step("colors", "");
-        self.send(SteamCmd::Open)?;
-        self.goto(&format!(
-            "https://steamcommunity.com/profiles/{steamid}/?previewprofile=1&appid={appid}&itemtype={kind}"
-        ))?;
-        let params = json!({ "steamid": steamid });
-        self.eval(&include_str!("js/preview.js").replacen("__PARAMS__", &params.to_string(), 1), 20)
     }
 
     fn run_manage(&self, params: Value) -> Res<Value> {
@@ -637,7 +715,7 @@ impl Session {
 
     /// Signs in and checks the profile while the files are still being built, then applies the plan.
     pub fn begin(&self, start: Start, plans: Receiver<Plan>) -> Res<Value> {
-        self.sign_in_as(&start.steamid)?;
+        self.is_me(self.sign_in_at(SHOWCASE_PAGE)?, &start.steamid)?;
         let mut info = Value::Null;
         if start.place {
             // Look before uploading: if the page cannot be filled in, nothing is sent to Steam at all.
@@ -750,10 +828,7 @@ impl Session {
         report["uploaded"] = json!(uploaded);
 
         self.step("place", "");
-        // Still open from the check when nothing had to be uploaded.
-        if self.eval("return location.pathname.includes('/edit/showcases')", 20)? != true {
-            self.goto("https://steamcommunity.com/my/edit/showcases")?;
-        }
+        self.show_showcases()?;
         let params = json!({ "steamid": plan.steamid, "info": info, "showcases": placed, "dry": false });
         let js = include_str!("js/place.js").replacen("__PARAMS__", &params.to_string(), 1);
         match self.eval(&js, 120) {

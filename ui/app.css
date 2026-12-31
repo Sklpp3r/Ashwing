@@ -236,5 +236,3 @@ dialog a, .hint a { color: var(--cyan); cursor: pointer; }
 #th-owned { width: 100%; margin-top: 10px; }
 .themes button i { background-size: cover; background-position: center; }
 .themes button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-details { margin: 0 0 14px; }
-summary { padding: 9px 14px; border-radius: 18px; background: var(--raised); cursor: pointer; font-weight: 600; }

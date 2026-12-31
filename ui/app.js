@@ -28,7 +28,7 @@ let busy = false;
 let aborted = false;
 
 function blank() {
-  return { steamid: '', background: null, frame: null, avatar: null, mini: null, theme: null, modifier: null, name: '', summary: '', showcases: [] };
+  return { steamid: '', background: null, frame: null, avatar: null, mini: null, theme: null, modifier: null, name: '', summary: '', showcases: [], applied: null };
 }
 
 function toast(text, bad = false, action = null) {
@@ -85,7 +85,6 @@ function showTab(name) {
   $$('#side section').forEach((s) => s.classList.toggle('on', s.dataset.panel === name));
   if (name === 'background') backgrounds.start();
   if (name === 'avatar') avatars.start();
-  if (name === 'look') games.start();
   if (name === 'artworks') artworks.start();
   if (name === 'tools') showUploads();
 }
@@ -140,12 +139,31 @@ const ago = (s) => {
  * is set. `remember` keeps the address for the next start. `must` marks a profile that was just
  * changed: if Steam refuses to show it now, it is asked for again a little later.
  */
-async function loadProfile(address, { remember = false, fresh = false, must = 0 } = {}) {
+/** Loads the profile again later. Only one such wait runs at a time, and it never interrupts a job. */
+let retryTimer;
+function retryLater(steamid, seconds, must) {
+  clearTimeout(retryTimer);
+  retryTimer = setTimeout(() => {
+    if (profile?.steamid !== steamid) return;
+    if (busy) return retryLater(steamid, 10, must);
+    loadProfile(steamid, { fresh: true, must, quietly: true });
+  }, seconds * 1000);
+}
+/** `must` is how often to try again by itself while Steam refuses. */
+async function loadProfile(address, { remember = false, fresh = false, must = 0, quietly = false } = {}) {
+  clearTimeout(retryTimer);
   const button = $('#load button');
   button.disabled = true;
   $('#who').textContent = T('loading');
   try {
     const p = await api(`profile?q=${encodeURIComponent(address)}&fresh=${+fresh}`);
+    // What was applied is on the profile now. Until Steam shows it, the design here stays in view.
+    if (fresh && !p.stale && design.applied && design.steamid === p.steamid) {
+      design.showcases = design.showcases.filter((s) => s.kind !== 'existing' && !design.applied.includes(s.id));
+      design.existingCount = -1;
+      design.applied = null;
+      saveDesign();
+    }
     existing = await scene.load(p.html, p.showcases?.current.map((s) => s.type));
     delete p.html;
     profile = p;
@@ -167,9 +185,10 @@ async function loadProfile(address, { remember = false, fresh = false, must = 0 
     $('#refresh').hidden = false;
     $('#frame').classList.add('on');
     drawWho();
-    if (p.stale) toast(T(must ? 'limited_later' : 'limited'));
-    if (p.stale && must)
-      setTimeout(() => !busy && profile?.steamid === p.steamid && loadProfile(p.steamid, { fresh: true, must: must - 1 }), 90000);
+    if (p.stale) {
+      if (!quietly) toast(T(!p.wait ? 'offline' : must ? 'limited_later' : 'limited'));
+      if (must) retryLater(p.steamid, p.wait ? p.wait + 5 : 60, must - 1);
+    }
     if (p.privacy !== 'public') toast(T('private_profile'), true);
     p.mini = await api(`mini?id=${p.steamid}&fresh=${+fresh}`).catch(() => ({}));
     await refreshAll();
@@ -207,7 +226,6 @@ async function resetDesign() {
   saveDesign();
   backgrounds.mark();
   avatars.mark();
-  games.mark();
   toast(T('reset_done'), false, { label: T('undo'), run: async () => {
     if (busy || profile?.steamid !== steamid) return;
     design = before;
@@ -215,7 +233,6 @@ async function resetDesign() {
     saveDesign();
     backgrounds.mark();
     avatars.mark();
-    games.mark();
   } });
 }
 
@@ -271,7 +288,7 @@ const points = (cost) => Number(cost).toLocaleString(LANG ? 'tr' : 'en');
 
 /** The bar under a grid: what is chosen, what it costs and a way to get it. */
 function drawPicked() {
-  for (const [box, item] of [['#bg-picked', design.background], ['#gp-picked', design.modifier], ['#av-picked', design[avatarKind]]]) {
+  for (const [box, item] of [['#bg-picked', design.background], ['#av-picked', design[avatarKind]]]) {
     const el = $(box);
     el.hidden = !item?.defid;
     if (el.hidden) continue;
@@ -343,7 +360,6 @@ class Browser {
       name: data.item_title || data.item_name,
       url: itemUrl(d, movie || (this.cls === 15 && data.item_image_small) || data.item_image_large),
       tiled: !!data.tiled,
-      theme: data.profile_theme_id || undefined,
       cost: Number(d.point_cost) || 0,
     };
     const img = h('img', { loading: 'lazy', decoding: 'async', alt: '', src: itemUrl(d, small) });
@@ -376,81 +392,15 @@ const backgrounds = new Browser($('#bg-grid'), $('#bg-search'), (item) => {
 }, (item) => design.background?.defid === item.defid);
 
 const sameItem = (a, b) => !!a && !!b && a.appid === b.appid && a.type === b.type;
-/** Colours from the picture of a game profile, used until Steam has told the real ones. */
-async function guessColors(url) {
-  const image = new Image();
-  image.crossOrigin = 'anonymous';
-  image.src = url;
-  await image.decode();
-  const canvas = h('canvas', { width: 2, height: 1 });
-  const ctx = canvas.getContext('2d');
-  ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(image, 0, 0, 2, 1);
-  const d = ctx.getImageData(0, 0, 2, 1).data;
-  const [left, right] = [d.slice(0, 3), d.slice(4, 7)];
-  const shade = (c, light, alpha) => `rgba(${[...c].map((v) => Math.round(Math.min(255, v * light))).join(', ')}, ${alpha})`;
-  const middle = left.map((v, i) => (v + right[i]) / 2);
-  return [
-    ['backgroundgradient_left', shade(left, 1.3, 0.35)],
-    ['backgroundgradient_right', shade(right, 1.3, 0.3)],
-    ['backgroundgradient_center', shade(middle, 0.35, 0.9)],
-    ['showcasegradient_left', shade(left, 0.8, 0.9)],
-    ['showcasegradient_right', shade(right, 0.55, 0.9)],
-  ];
+/** Uses the theme of a game profile the account owns. A second click takes it back. */
+function chooseGame(m) {
+  design.modifier = sameItem(design.modifier, m) ? null
+    : { id: m.id, appid: m.appid, type: m.type, name: m.name, colors: m.colors };
+  design.theme = null;
+  applyTheme();
+  saveDesign();
+  drawThemes();
 }
-
-const games = new Browser($('#gp-grid'), $('#gp-search'), (item) => chooseGame(item).catch(fail), (item) => sameItem(design.modifier, item));
-/** Real colours read from Steam, by game profile. They never change, so each is asked for once. */
-const knownColors = () => {
-  try {
-    return JSON.parse(localStorage.getItem('game colors')) || {};
-  } catch {
-    return {};
-  }
-};
-async function chooseGame(item) {
-  if (busy) return;
-  const show = () => {
-    design.theme = null;
-    applyTheme();
-    saveDesign();
-    drawThemes();
-    games.mark();
-  };
-  if (sameItem(design.modifier, item)) {
-    design.modifier = null; // A second click takes it back.
-    return show();
-  }
-  const own = ownedThemes().modifiers.find((m) => sameItem(m, item));
-  const known = knownColors()[`${item.appid} ${item.type}`];
-  const picked = design.modifier = { ...item, id: own?.id, theme: known?.theme || item.theme, colors: known?.colors || own?.colors || [] };
-  // Older game profiles use one of the themes that come with Steam's page.
-  if (picked.colors.length || (picked.theme || 'GameProfile') !== 'GameProfile') return show();
-  picked.colors = await guessColors(item.url || ownedUrl(item, item.image)).catch(() => []);
-  if (design.modifier !== picked) return; // Another one was chosen meanwhile.
-  show();
-  await readColors(picked, show);
-}
-/** Asks Steam for the real colours, which it only shows on the user's own profile. */
-async function readColors(picked, show) {
-  if (busy || !profile || design.modifier !== picked) return;
-  const { steamid } = profile;
-  const got = await steamJob(T('s_colors'), 'colors', { steamid, appid: picked.appid, type: picked.type }).catch((e) => {
-    if (e.message !== 'Cancelled') fail(e);
-  });
-  if (!got) return;
-  if (!got.signed)
-    return toast(T('colors_login'), false, { label: T('sign_in'), run: () =>
-      steamJob(T('sign_in'), 'login', {}).then(() => readColors(picked, show), quiet) });
-  if (!got.theme || !got.colors.length) return toast(T('colors_none'), true);
-  try {
-    localStorage.setItem('game colors', JSON.stringify({ ...knownColors(), [`${picked.appid} ${picked.type}`]: { theme: got.theme, colors: got.colors } }));
-  } catch {}
-  if (design.modifier !== picked) return;
-  Object.assign(picked, { theme: got.theme, colors: got.colors });
-  show();
-}
-games.cls = 8;
 
 const AVATAR_KINDS = { frame: 14, avatar: 15, mini: 13 };
 let avatarKind = 'frame';
@@ -524,7 +474,7 @@ async function loadThemes() {
 const ownedUrl = (m, file) => (!file ? '' : /^https:/.test(file) ? file : CDN + (/(\d+\/[^/]+)$/.exec(file)?.[1] || `${m.appid}/${file}`));
 
 function applyTheme() {
-  if (design.modifier) scene.setTheme(`${design.modifier.theme || 'GameProfile'}Theme`, design.modifier.colors);
+  if (design.modifier) scene.setTheme('GameProfileTheme', design.modifier.colors);
   else scene.setTheme(design.theme && design.theme + 'Theme');
 }
 
@@ -543,13 +493,12 @@ function drawThemes() {
     applyTheme();
     saveDesign();
     drawThemes();
-    games.mark();
   };
   const mine = owned.modifiers.map((m) => {
     const on = sameItem(design.modifier, m);
     const swatch = h('i');
     swatch.style.backgroundImage = `url("${ownedUrl(m, m.image)}")`;
-    return h('button', { class: on ? 'on' : '', title: m.name, onclick: () => chooseGame({ appid: m.appid, type: m.type, name: m.name, image: m.image, url: ownedUrl(m, m.image) }).catch(fail) },
+    return h('button', { class: on ? 'on' : '', title: m.name, onclick: () => chooseGame(m) },
     swatch, h('span', {}, m.name));
   });
   $('#themes').replaceChildren(...Object.entries(themes).map(([name, colors]) => {
@@ -801,7 +750,7 @@ const artworks = {
   start() {
     if (!profile) return this.draw(T('empty_title'));
     if (this.items) return this.draw();
-    this.load().catch(() => {});
+    this.load();
   },
   /** The public list needs no sign-in. */
   readPublic(steamid) {
@@ -815,13 +764,17 @@ const artworks = {
   async load() {
     const run = ++this.run;
     const { steamid } = profile;
-    this.draw(T('loading'));
+    if (!this.items) this.draw(T('loading'));
     try {
       const items = await this.readPublic(steamid);
       if (run === this.run) this.set(steamid, items);
     } catch (e) {
-      if (run === this.run) this.draw(e.message);
-      throw e;
+      if (run !== this.run) return;
+      // A list that is already there is better than an error in its place.
+      if (this.items) this.draw();
+      else this.draw(/rate limit/i.test(e.message) ? T('aw_limited') : e.message);
+      if (/rate limit|not be reached/i.test(e.message))
+        setTimeout(() => run === this.run && profile?.steamid === steamid && this.isOpen() && this.load(), 65000);
     }
   },
   set(steamid, items, publicIds = null) {
@@ -1177,6 +1130,11 @@ function offerReplace({ kind, steam }) {
 function askApply() {
   if (busy) return;
   if (settling) return toast(T('settling'), true);
+  if (design.applied) {
+    // Still the old profile here. Asks again right away unless Steam said to wait.
+    toast(T('limited_later'));
+    return loadProfile(profile.steamid, { fresh: true, must: 10, quietly: true });
+  }
   if (!profile) return toast(T('empty_title'), true);
   const c = changes();
   const equip = [...(c.picture ? [`${T('own_picture')}: ${design.avatar.name}`] : []), ...Object.keys(c.items).filter((k) => c.items[k] !== 'none').map((k) => `${kindName(k)}: ${design[k].name}`), ...(c.theme || c.modifier ? [`${T('theme')}: ${design.modifier?.name || c.theme}`] : [])];
@@ -1329,7 +1287,7 @@ function finished(msg) {
     if (msg.error === 'Cancelled') return closeModal();
     if (msg.error === 'PROFILE_CHANGED') {
       closeModal();
-      loadProfile(profile.steamid, { fresh: true }).then((ok) => ok && !profile.stale && toast(T('profile_changed')));
+      loadProfile(profile.steamid, { fresh: true, must: 10 }).then((ok) => ok && !profile.stale && toast(T('profile_changed')));
       return;
     }
     return modal(T('r_failed'), [h('p', {}, msg.error), h('p', { class: 'hint' }, T('r_retry')), reportLink()], [[T('close'), closeModal]]);
@@ -1351,6 +1309,7 @@ function finished(msg) {
   for (const kind of equip.done) if (!design[kind]?.own) design[kind] = null;
   if (r.picture === true) design.avatar = null;
   settling = !!r.verifying;
+  if (settling) design.applied = design.showcases.filter((s) => s.kind !== 'existing').map((s) => s.id);
   saveDesign();
   modal(T(good ? 'r_ok' : 'r_partly'), body, [
     [T('view_profile'), () => send('open', { url: `https://steamcommunity.com/profiles/${profile.steamid}` })],
@@ -1372,10 +1331,12 @@ window.onRust = (msg) => {
         settling = false;
         return;
       }
-      if (msg.ok) design.showcases = [];
-      else toast(T('unverified'), true);
+      if (!msg.ok) {
+        design.applied = null;
+        toast(T('unverified'), true);
+      }
       saveDesign();
-      return loadProfile(msg.steamid, { fresh: true, must: 3 }).finally(() => { settling = false; });
+      return loadProfile(msg.steamid, { fresh: true, must: 10 }).finally(() => { settling = false; });
     }
     case 'signed_out':
       return toast(T(msg.ok ? 'signed_out' : 'sign_out_failed'), !msg.ok);
@@ -1561,6 +1522,7 @@ $('#repo').onclick = () => send('open', { url: boot.repo });
   if (!settings.lang) settings.lang = navigator.language.startsWith('tr') ? 'tr' : 'en';
   LANG = settings.lang === 'tr' ? 1 : 0;
   if (boot.design?.showcases) design = { ...blank(), ...boot.design };
+  if (!design.modifier?.id) design.modifier = null; // Only owned game profiles can be used.
   $('#set-lang').value = settings.lang;
   $('#set-fps').value = settings.rate;
   $('#set-update').checked = settings.auto_update;
@@ -1570,6 +1532,6 @@ $('#repo').onclick = () => send('open', { url: boot.repo });
   showTab('background');
   if (settings.last_profile) {
     $('#address').value = settings.last_profile;
-    loadProfile(settings.last_profile, { remember: true });
+    loadProfile(settings.last_profile, design.applied ? { remember: true, fresh: true, must: 10 } : { remember: true });
   }
 })().catch(fail);

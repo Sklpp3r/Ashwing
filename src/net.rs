@@ -48,10 +48,14 @@ pub fn agent_no_redirect() -> &'static Agent {
 }
 
 pub fn get(url: &str, limit: u64) -> Res<Vec<u8>> {
-    let mut res = agent()
-        .get(url)
-        .call()
-        .map_err(|e| format!("Network error: {e}"))?;
+    // A connection that went quiet can fail on first use, which says nothing about Steam.
+    let ask = || agent().get(url).call();
+    let mut res = ask()
+        .or_else(|_| {
+            std::thread::sleep(Duration::from_millis(700));
+            ask()
+        })
+        .map_err(|e| format!("Steam could not be reached. Check your connection. ({e})"))?;
     let status = res.status().as_u16();
     if status == 429 {
         return Err(RATE_LIMIT.into());
@@ -66,10 +70,42 @@ pub fn get(url: &str, limit: u64) -> Res<Vec<u8>> {
         .map_err(|e| format!("Network error: {e}"))
 }
 
-const RATE_LIMIT: &str = "Steam is rate limiting requests. Wait a minute and try again.";
+pub const RATE_LIMIT: &str = "Steam is rate limiting requests. Wait a minute and try again.";
 
-fn get_text(url: &str) -> Res<String> {
-    Ok(String::from_utf8_lossy(&get(url, 16 << 20)?).into_owned())
+/// Until when steamcommunity.com is left alone after it refused a request, and how often in a row.
+/// Asking again too early only makes it last longer. The limit counts all of its pages together.
+static LIMITED: Mutex<(Option<Instant>, u64)> = Mutex::new((None, 0));
+
+/// Notes that Steam refused a page, here or in the Steam window.
+pub fn limited() {
+    if let Ok(mut l) = LIMITED.lock() {
+        l.1 = (l.1 + 1).min(3);
+        l.0 = Some(Instant::now() + Duration::from_secs(60 * l.1));
+    }
+}
+
+/// Seconds until steamcommunity.com may be asked again.
+pub fn wait() -> u64 {
+    let until = LIMITED.lock().ok().and_then(|l| l.0);
+    until.map_or(0, |t| t.saturating_duration_since(Instant::now()).as_secs())
+}
+
+/// Like `get`, for the pages of steamcommunity.com.
+fn community(url: &str, limit: u64) -> Res<Vec<u8>> {
+    if wait() > 0 {
+        return Err(RATE_LIMIT.into());
+    }
+    let result = get(url, limit);
+    match &result {
+        Ok(_) => {
+            if let Ok(mut l) = LIMITED.lock() {
+                *l = (None, 0);
+            }
+        }
+        Err(e) if e == RATE_LIMIT => limited(),
+        Err(_) => {}
+    }
+    result
 }
 
 pub fn encode(s: &str) -> String {
@@ -172,13 +208,20 @@ pub fn showcases(steamid: &str) -> Res<Value> {
     }))
 }
 
-/// Whether an uploaded item was clearly removed from Steam. When in doubt (no network, rate limit)
-/// the answer is no, because uploading the same image twice is worse.
+/// Whether an uploaded item was clearly removed from Steam. When in doubt the answer is no, because
+/// uploading the same image twice is worse. This server is not part of the community site's limit.
 pub fn file_gone(id: &str) -> bool {
-    match get_text(&format!("https://steamcommunity.com/sharedfiles/filedetails/?id={}&l=english", encode(id))) {
-        Ok(page) => page.contains("error_ctn"),
-        Err(e) => e.starts_with("Steam answered with HTTP"),
-    }
+    let ask = || -> Option<bool> {
+        let mut res = agent()
+            .post("https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/")
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .send(format!("itemcount=1&publishedfileids%5B0%5D={}", encode(id)))
+            .ok()?;
+        let v: Value = serde_json::from_slice(&res.body_mut().read_to_vec().ok()?).ok()?;
+        // 9: there is no such file.
+        Some(v["response"]["publishedfiledetails"][0]["result"] == 9)
+    };
+    ask().unwrap_or(false)
 }
 
 /// Something fetched earlier: its data, its age in seconds, and whether newer data could not be had.
@@ -211,18 +254,9 @@ fn keep(key: &str, fresh: bool, fetch: impl FnOnce() -> Res<Vec<u8>>) -> Res<Kep
     }
 }
 
-/// Asks for a profile page, but leaves Steam alone for a minute after it refused one.
 fn profile_page(path: &str) -> Res<String> {
-    static REFUSED: Mutex<Option<Instant>> = Mutex::new(None);
-    let refused = || REFUSED.lock().map_err(|e| e.to_string());
-    if refused()?.is_some_and(|t| t.elapsed() < Duration::from_secs(60)) {
-        return Err(RATE_LIMIT.into());
-    }
-    let page = get_text(&format!("https://steamcommunity.com/{path}/?l=english"));
-    if page.as_ref().is_err_and(|e| e == RATE_LIMIT) {
-        *refused()? = Some(Instant::now());
-    }
-    page
+    let page = community(&format!("https://steamcommunity.com/{path}/?l=english"), 16 << 20)?;
+    Ok(String::from_utf8_lossy(&page).into_owned())
 }
 
 /// Reads who a profile page belongs to.
@@ -286,6 +320,7 @@ pub fn profile(input: &str, fresh: bool) -> Res<Value> {
     }
     v["age"] = json!(kept.age);
     v["stale"] = json!(kept.stale);
+    v["wait"] = json!(wait());
     Ok(v)
 }
 
@@ -294,7 +329,7 @@ pub fn miniprofile(steamid: &str, fresh: bool) -> Res<Vec<u8>> {
     let id: u64 = steamid.parse().map_err(|_| "Bad SteamID")?;
     let account = id.checked_sub(BASE_ID).ok_or("Bad SteamID")?;
     let url = format!("https://steamcommunity.com/miniprofile/{account}/json");
-    Ok(keep(&format!("mini {id}"), fresh, || get(&url, 1 << 20))?.data)
+    Ok(keep(&format!("mini {id}"), fresh, || community(&url, 1 << 20))?.data)
 }
 
 /// One page of the public "Artwork" list of an account.
@@ -302,7 +337,7 @@ pub fn artworks(steamid: &str, page: u32) -> Res<Vec<u8>> {
     if steamid.len() != 17 || !steamid.bytes().all(|b| b.is_ascii_digit()) {
         return Err("Bad SteamID".into());
     }
-    get(
+    community(
         &format!("https://steamcommunity.com/profiles/{steamid}/images/?p={page}&sort=newestfirst&view=grid"),
         16 << 20,
     )
@@ -322,7 +357,7 @@ pub fn store_file(place: &Value, data: &[u8]) -> Res<()> {
             req = req.header(name, value);
         }
     }
-    let status = req.send(data).map_err(|e| format!("Network error: {e}"))?.status().as_u16();
+    let status = req.send(data).map_err(|e| format!("Steam's storage could not be reached. ({e})"))?.status().as_u16();
     if (200..300).contains(&status) {
         Ok(())
     } else {

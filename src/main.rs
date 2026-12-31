@@ -35,6 +35,8 @@ pub enum Ev {
     Command(String),
     Steam(SteamCmd),
     JobDone,
+    /// The Steam window has not been used for a while. The number tells whether that is still true.
+    Idle(u64),
 }
 
 impl Ev {
@@ -45,6 +47,7 @@ impl Ev {
 
 pub enum SteamCmd {
     Open,
+    Close,
     Nav(String),
     Eval(String),
     Show(bool),
@@ -123,6 +126,7 @@ fn main() {
     let mut steam: Option<SteamWindow> = None;
     // Hands the finished files to the job that signed in while they were being built.
     let mut plan_to: Option<Sender<steam_web::Plan>> = None;
+    let mut uses = 0u64;
 
     event_loop.run(move |event, target, flow| {
         *flow = ControlFlow::Wait;
@@ -143,17 +147,22 @@ fn main() {
                 if let Ok(mut l) = listener.lock() {
                     *l = None;
                 }
-                steam = None; // Frees the second browser's memory.
+                rest(&steam, &mut uses, &proxy);
+            }
+            Event::UserEvent(Ev::Idle(n)) => {
+                if n == uses && listener.lock().map(|l| l.is_none()).unwrap_or(false) {
+                    steam = None; // Frees the second browser's memory.
+                    steam_web::WARM.store(false, Ordering::Relaxed);
+                }
             }
             Event::UserEvent(Ev::Steam(cmd)) => match cmd {
                 SteamCmd::Open => {
                     if steam.is_none() {
-                        match SteamWindow::new(target, listener.clone()) {
-                            Some(s) => steam = Some(s),
-                            None => notify(&listener, Signal::Closed),
-                        }
+                        steam = SteamWindow::new(target, listener.clone());
                     }
+                    notify(&listener, if steam.is_some() { Signal::Opened } else { Signal::Failed });
                 }
+                SteamCmd::Close => steam = None,
                 SteamCmd::Nav(url) => {
                     if let Some(s) = &steam {
                         let _ = s.view.load_url(&url);
@@ -214,18 +223,20 @@ fn main() {
                     // Opens Steam unseen while the user reads the "Apply" dialog.
                     "warm" => {
                         let idle = listener.lock().map(|l| l.is_none()).unwrap_or(false);
-                        if idle && steam.is_none() {
-                            steam = SteamWindow::new(target, listener.clone());
+                        if idle {
+                            uses += 1;
+                            if steam.is_none() {
+                                steam = SteamWindow::new(target, listener.clone());
+                            }
                             if let Some(s) = &steam {
-                                let _ = s.view.load_url(steam_web::ACCOUNT_PAGE);
+                                let _ = s.view.load_url(steam_web::SHOWCASE_PAGE);
                                 steam_web::WARM.store(true, Ordering::Relaxed);
                             }
                         }
                     }
                     "cool" => {
                         if listener.lock().map(|l| l.is_none()).unwrap_or(false) {
-                            steam = None;
-                            steam_web::WARM.store(false, Ordering::Relaxed);
+                            rest(&steam, &mut uses, &proxy);
                         }
                     }
                     // Signs in and checks the profile. "apply" follows once the files are ready.
@@ -262,12 +273,6 @@ fn main() {
                         let steamid = arg("steamid");
                         start_job(&proxy, &listener, &cancel, move |s| s.themes(&steamid))
                     }
-                    "colors" => {
-                        let steamid = arg("steamid");
-                        let number = |k: &str| msg[k].as_u64().unwrap_or(0);
-                        let (appid, kind) = (number("appid"), number("type"));
-                        start_job(&proxy, &listener, &cancel, move |s| s.theme_colors(&steamid, appid, kind))
-                    }
                     "report" => open(&store::sub("report").to_string_lossy()),
                     "delete" => {
                         let (steamid, id) = (arg("steamid"), arg("id"));
@@ -281,6 +286,21 @@ fn main() {
     });
 }
 
+/// Hides the Steam window after a job and closes it a while later. Opening a new one right after
+/// closing the last fails now and then, because WebView2 needs time to let go of its files.
+fn rest(steam: &Option<SteamWindow>, uses: &mut u64, proxy: &EventLoopProxy<Ev>) {
+    steam_web::WARM.store(false, Ordering::Relaxed);
+    let Some(s) = steam else { return };
+    s.window.set_visible(false);
+    let _ = s.view.load_url("about:blank");
+    *uses += 1;
+    let (n, proxy) = (*uses, proxy.clone());
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(120));
+        let _ = proxy.send_event(Ev::Idle(n));
+    });
+}
+
 /// Runs one Steam job on its own thread. Only one may run at a time.
 fn start_job(
     proxy: &EventLoopProxy<Ev>,
@@ -291,10 +311,15 @@ fn start_job(
     let (tx, rx) = channel();
     match listener.lock() {
         Ok(mut l) if l.is_none() => *l = Some(tx),
-        _ => return,
+        _ => {
+            // Without an answer the UI would wait forever.
+            let error = "Another step with Steam is still running. Finish or close it, then try again.";
+            let _ = proxy.send_event(Ev::ui(json!({ "ev": "done", "ok": false, "error": error })));
+            return;
+        }
     }
     cancel.store(false, Ordering::Relaxed);
-    let session = Session { proxy: proxy.clone(), rx, cancel: cancel.clone(), loaded: Default::default() };
+    let session = Session { proxy: proxy.clone(), rx, cancel: cancel.clone(), loaded: Default::default(), last: Default::default() };
     std::thread::spawn(move || {
         let message = match job(&session) {
             Ok(result) => json!({ "ev": "done", "ok": true, "result": result }),

@@ -68,21 +68,14 @@
 
   <section data-panel="look">
     <h1 data-t="tab_look"></h1>
-    <details>
-    <summary data-t="texts"></summary>
+    <h2 data-t="theme"></h2>
+    <div class="themes" id="themes"></div>
+    <button id="th-owned" class="ghost" data-t="themes_owned" data-tip="themes_owned_tip"></button>
+    <h2 data-t="texts"></h2>
     <p class="hint" data-t="texts_hint"></p>
     <label><span data-t="profile_name"></span><input id="tx-name" maxlength="32"></label>
     <label><span data-t="summary"></span><textarea id="tx-summary" rows="6"></textarea></label>
     <button id="tx-copy" class="ghost" data-t="copy_summary"></button>
-    </details>
-    <h2 data-t="theme"></h2>
-    <div class="themes" id="themes"></div>
-    <button id="th-owned" class="ghost" data-t="themes_owned" data-tip="themes_owned_tip"></button>
-    <h2 data-t="games"></h2>
-    <p class="hint" data-t="games_hint"></p>
-    <input id="gp-search" class="wide" type="search" data-ph="search_items">
-    <div class="grid" id="gp-grid"></div>
-    <div class="picked" id="gp-picked" hidden></div>
   </section>
 
   <section data-panel="tools">
