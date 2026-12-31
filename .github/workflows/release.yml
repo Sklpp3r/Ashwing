@@ -32,4 +32,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
-        run: gh release create "$GITHUB_REF_NAME" dist/* --title "Ashwing $GITHUB_REF_NAME" --generate-notes
+        run: |
+          # A release made by hand on GitHub creates the tag too, and already has its files.
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            echo "$GITHUB_REF_NAME is already published."
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --title "Ashwing $GITHUB_REF_NAME" --generate-notes
+          fi
