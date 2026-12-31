@@ -136,6 +136,11 @@ label.check > span { margin: 0; color: inherit; }
 .body .chips button.on { background: #123f46; }
 .body input:not([type=checkbox], [type=range]), .body textarea { background: var(--panel); }
 .body input[type=range]::-webkit-slider-runnable-track, .body input[type=checkbox]:not(:checked) { background: #434b52; }
+.pieces { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; margin: 10px 0; }
+.pieces button { position: relative; aspect-ratio: 1/2; min-height: 0; padding: 0; overflow: hidden; border-radius: 12px; background: #353b41; }
+.pieces button:hover { box-shadow: 0 0 0 2px var(--cyan); }
+.pieces img, .pieces video { width: 100%; height: 100%; object-fit: cover; object-position: top; display: block; }
+.pieces b { position: absolute; left: 50%; bottom: 6px; transform: translateX(-50%); min-width: 20px; font-size: 11px; font-weight: 600; line-height: 20px; border-radius: 99px; background: #0c0e10c8; color: var(--text); }
 .body .num { display: flex; gap: 10px; align-items: center; }
 .body .num input[type=number] { width: 84px; flex: none; }
 .warn { color: var(--bad); margin: 8px 2px; }

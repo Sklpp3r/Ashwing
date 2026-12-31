@@ -1,5 +1,5 @@
 // Runs on Steam's own web chat page, which keeps a connection to Steam open for the signed-in user.
-// Sends the few messages needed to create or delete Workshop items over that connection. Nothing
+// Sends the few messages needed to create, list or delete Workshop items over that connection. Nothing
 // about the sign-in is read or returned.
 //
 // Steam's web form files everything as Artwork since December 2026, and app 480 has too little
@@ -176,6 +176,21 @@ if (P.op === 'publish') {
     [11, 'v', 0],
   ]);
   return { result: body.num(1, 2), id: body.id(2), agreement: body.num(3) === 1 };
+}
+if (P.op === 'list') {
+  const { result, body } = await call(
+    SERVICE_CALL,
+    [[1, 'f', steamid], [2, 'v', ITEM_APP], [4, 'v', P.page], [5, 'v', 100], [6, 's', 'myfiles']],
+    'PublishedFile.GetUserFiles#1'
+  );
+  const list = body.all(3).map(decode);
+  return {
+    result,
+    more: list.length === 100,
+    items: list.filter((d) => d.num(1, 1) === 1).map((d) => ({
+      id: d.id(2), appid: String(ITEM_APP), image: d.text(11), title: d.text(16), app: '', long: true,
+    })),
+  };
 }
 if (P.op === 'delete') {
   const { result } = await call(SERVICE_CALL, [[1, 'f', P.id], ...(P.appid ? [[5, 'v', P.appid]] : [])], 'PublishedFile.Delete#1');

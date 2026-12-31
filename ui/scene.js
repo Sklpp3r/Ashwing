@@ -275,8 +275,9 @@ class Scene {
 
     const source = d.querySelector('.profile_animated_background source');
     const style = /url\(\s*['"]?([^'")]+)/.exec(this.page.style.backgroundImage || '');
-    const count = d.querySelector('.profile_count_link a[href$="/images/"]')?.textContent.replace(/\D/g, '');
-    this.artworks = Number(count) || 0;
+    const count = (list) => Number(d.querySelector(`.profile_count_link a[href$="/${list}/"]`)?.textContent.replace(/\D/g, '')) || 0;
+    this.artworks = count('images');
+    this.workshop = count('myworkshopfiles');
     this.liveBackground = source?.src || style?.[1] || null;
     this.liveTheme = [...d.body.classList].find((c) => c.endsWith('Theme')) || 'DefaultTheme';
     this.liveFrame = d.querySelector('.playerAvatar .profile_avatar_frame img')?.src || null;
@@ -562,7 +563,26 @@ class Scene {
   }
 
   source(sc) {
+    if (sc.source === 'parts') return sc.pieces?.find((m) => m?.animated) || sc.pieces?.find(Boolean);
     return sc.source === 'bg' ? this.background : sc.loaded;
+  }
+
+  /** What slot i shows and where: { m, G }, or null while it is empty. */
+  slotImage(sc, i, regions) {
+    if (sc.source !== 'parts') {
+      const [m, G] = [this.source(sc), this.geometry(sc, regions)];
+      return m && G ? { m, G } : null;
+    }
+    const m = sc.pieces?.[i];
+    const R = regions[i];
+    return m ? { m, G: { x: R.x, y: R.y, w: R.w, h: (m.h * R.w) / m.w } } : null;
+  }
+
+  /** Height at which the user's own file, or the tallest of the five, is seen whole. */
+  fileHeight(sc) {
+    if (sc.source !== 'parts') return this.geometry(sc)?.h || 0;
+    const regions = this.regions(sc);
+    return Math.max(0, ...regions.map((_, i) => this.slotImage(sc, i, regions)?.G.h || 0));
   }
 
   fill(sc) {
@@ -572,12 +592,12 @@ class Scene {
     button.style.top = `calc(${piece.top - block.top}px + 8px*var(--k,1))`;
     button.style.right = `calc(${block.right - piece.right}px + 8px*var(--k,1))`;
     const regions = this.regions(sc);
-    const G = this.geometry(sc, regions);
-    const m = this.source(sc);
-    if (!G || !m) return;
     const mode = sc.ext || 'mirror';
     sc.slots.forEach((slot, i) => {
       const R = regions[i];
+      const image = this.slotImage(sc, i, regions);
+      if (!image) return;
+      const { m, G } = image;
       if (m.video) {
         const canvas = this.doc.createElement('canvas');
         canvas.width = Math.max(1, Math.round(R.w));
@@ -650,7 +670,7 @@ class Scene {
       const m = await job.catch(() => null);
       if (m?.video) used.has(m.el) ? m.el.play().catch(() => {}) : m.el.pause();
     }
-    if (!all) forgetMedia(() => [this.background, ...(this.list || []).map((sc) => sc.loaded)]);
+    if (!all) forgetMedia(() => [this.background, ...(this.list || []).flatMap((sc) => [sc.loaded, ...(sc.pieces || [])])]);
   }
 
   /** Distance from a showcase's top to the bottom of the background. */

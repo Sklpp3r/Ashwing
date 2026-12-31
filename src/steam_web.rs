@@ -83,6 +83,9 @@ pub struct Manage {
     /// "workshop", or artwork when empty.
     #[serde(default)]
     kind: String,
+    /// How many Workshop items the profile counts.
+    #[serde(default)]
+    total: usize,
     action: Option<String>,
     #[serde(default)]
     ids: Vec<String>,
@@ -574,8 +577,7 @@ impl Session {
             return self.delete_pieces(&m);
         }
         if workshop {
-            self.step("shop", "");
-            return self.run_manage(json!({ "steamid": m.steamid, "kind": m.kind }));
+            return self.list_pieces(&m);
         }
         self.step(if action == Some("delete") { "delete" } else { "artworks" }, "");
         let result = self.run_manage(json!({ "steamid": m.steamid, "action": action, "ids": m.ids, "apps": m.apps, "hidden": m.hidden }))?;
@@ -585,6 +587,59 @@ impl Session {
             }
         }
         Ok(result)
+    }
+
+    /// Lists the user's Workshop items, hidden ones included. Steam's own page may leave out the pieces
+    /// made for a profile, so they are asked for in other ways too, the slow one only when needed.
+    fn list_pieces(&self, m: &Manage) -> Res<Value> {
+        self.step("shop", "");
+        let mut found: Vec<Value> = Vec::new();
+        let mut read = false;
+        let mut error = String::new();
+        let mut add = |answer: Res<Value>| -> Res<usize> {
+            match answer {
+                Ok(v) => {
+                    read = true;
+                    for item in v["items"].as_array().into_iter().flatten() {
+                        if !found.iter().any(|f| f["id"] == item["id"]) {
+                            found.push(item.clone());
+                        }
+                    }
+                }
+                Err(e) if e == CANCELLED => return Err(e),
+                Err(e) => error = e,
+            }
+            Ok(found.len())
+        };
+        let params = json!({ "steamid": m.steamid, "kind": m.kind });
+        add(self.run_manage(params.clone()))?;
+        let js = include_str!("js/shop.js").replacen("__PARAMS__", &params.to_string(), 1);
+        let mut count = add(self.eval(&format!("{}\n{js}", include_str!("js/session.js")), 60))?;
+        if count < m.total || count == 0 {
+            match self.connect_client() {
+                Err(e) => count = add(Err(e))?,
+                Ok(()) => {
+                    for page in 1..=20 {
+                        let answer = self.client(json!({ "op": "list", "steamid": m.steamid, "page": page }));
+                        let answer = answer.and_then(|v| accepted(&v).map(|()| v));
+                        let more = answer.as_ref().is_ok_and(|v| v["more"] == true);
+                        count = add(answer)?;
+                        if !more {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if !error.is_empty() && count < m.total {
+            self.write_report("workshop list", &error);
+        }
+        if !read {
+            return Err(error);
+        }
+        // Newest first, like Steam. Ids only ever grow.
+        found.sort_by_key(|i| std::cmp::Reverse(i["id"].as_str().and_then(|s| s.parse::<u64>().ok())));
+        Ok(json!({ "items": found }))
     }
 
     /// Deletes Workshop items one after another. Reports what is left even when it stops half way.

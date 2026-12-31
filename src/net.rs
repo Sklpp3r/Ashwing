@@ -209,7 +209,7 @@ pub fn showcases(steamid: &str) -> Res<Value> {
     }))
 }
 
-/// What Steam shows everybody about uploaded items: {id, public, gone, image, title}. This server is
+/// What Steam shows everybody about uploaded items: {id, public, gone, image, title, creator, appid}. This server is
 /// not part of the community site's limit, and one request answers for up to 100 items.
 pub fn details(ids: &[String]) -> Res<Vec<Value>> {
     let mut out = Vec::new();
@@ -235,6 +235,8 @@ pub fn details(ids: &[String]) -> Res<Vec<Value>> {
                 "gone": d["result"] == 9,
                 "image": d["preview_url"].as_str().unwrap_or(""),
                 "title": d["title"].as_str().unwrap_or(""),
+                "creator": d["creator"].as_str().unwrap_or(""),
+                "appid": d["consumer_app_id"].as_u64().unwrap_or(0).to_string(),
             }));
         }
     }

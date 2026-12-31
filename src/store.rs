@@ -52,6 +52,8 @@ pub struct Settings {
     pub rate: u32,
     /// Hides who the profile belongs to, for screenshots and videos.
     pub anonymous: bool,
+    /// SteamID last signed in to from this app. Never leaves this computer.
+    pub me: String,
 }
 
 impl Default for Settings {
@@ -63,6 +65,7 @@ impl Default for Settings {
             visibility: 0,
             rate: 0,
             anonymous: false,
+            me: String::new(),
         }
     }
 }

@@ -56,7 +56,7 @@ let saveTimer;
 function saveDesign() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
-    const plain = { ...design, showcases: design.showcases.map(({ slots, loaded, ...rest }) => rest) };
+    const plain = { ...design, showcases: design.showcases.map(({ slots, loaded, pieces, ...rest }) => rest) };
     api('design', JSON.stringify(plain)).catch(() => {});
   }, 600);
 }
@@ -263,6 +263,9 @@ async function refreshAll() {
   await applyBackground();
   await Promise.all(design.showcases.filter((s) => s.media).map(async (s) => {
     s.loaded = await loadMedia(s.media).catch(() => null);
+  }));
+  await Promise.all(design.showcases.filter((s) => s.parts).map(async (s) => {
+    s.pieces = await Promise.all(s.parts.map((url) => (url ? loadMedia(url).catch(() => null) : null)));
   }));
   drawList();
   redraw();
@@ -571,8 +574,8 @@ function resetSize(sc) {
   if (sc.source === 'bg') {
     const end = scene.toBackgroundEnd(sc);
     sc.h = end > 200 ? Math.min(12000, end) : 800;
-  } else if (sc.loaded) {
-    sc.h = Math.min(12000, Math.max(50, Math.round(scene.geometry(sc).h)));
+  } else if (scene.source(sc)) {
+    sc.h = Math.min(12000, Math.max(50, Math.round(scene.fileHeight(sc))));
   }
 }
 
@@ -682,8 +685,33 @@ function editor(sc) {
     }
   };
 
+  /** Puts files into the five pieces: into slot `at`, or by name into the empty ones, or into all. */
+  const setPieces = async (files, at) => {
+    if (!files?.length) return;
+    try {
+      const count = KINDS[sc.kind].out.length;
+      const parts = Array.from({ length: count }, (_, i) => sc.parts?.[i] || null);
+      const pieces = Array.from({ length: count }, (_, i) => sc.pieces?.[i] || null);
+      const all = [...parts.keys()];
+      const empty = all.filter((i) => !pieces[i]);
+      const slots = at !== undefined ? [at] : files.length <= empty.length ? empty : all;
+      const sorted = [...files].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true })).slice(0, slots.length);
+      await Promise.all(sorted.map(async (file, i) => {
+        const url = await storeFile(file);
+        pieces[slots[i]] = await loadMedia(url);
+        parts[slots[i]] = url;
+      }));
+      Object.assign(sc, { source: 'parts', parts, pieces });
+      scene.render(design.showcases, selected);
+      resetSize(sc);
+      changed(true);
+    } catch (e) {
+      fail(e);
+    }
+  };
+
   const source = h('div', { class: 'chips' });
-  chips(source, [['bg', 'from_bg'], ['file', 'from_file']], sc.source, async (v) => {
+  chips(source, [['bg', 'from_bg'], ['file', 'from_file'], ...(sc.kind === 'workshop' ? [['parts', 'from_parts']] : [])], sc.source, async (v) => {
     if (v === 'file' && !sc.media) return setMedia(await pickFile());
     sc.source = v;
     changed(true);
@@ -697,6 +725,20 @@ function editor(sc) {
     const { size } = sc.loaded.blob;
     box.append(sizeLine('file_size', [size], limit));
     if (size > limit) box.append(h('p', { class: 'hint' }, T('file_fit')));
+  }
+  if (sc.source === 'parts') {
+    const { out, limit } = KINDS[sc.kind];
+    const pieces = out.map((_, i) => sc.pieces?.[i]);
+    box.append(
+      h('div', { class: 'pieces' }, ...pieces.map((m, i) =>
+        h('button', { title: T('piece_pick'), 'aria-label': `${T('piece_pick')} ${i + 1}`, onclick: async () => setPieces([await pickFile()].filter(Boolean), i) },
+          m ? h(m.video ? 'video' : 'img', { src: m.src, muted: true, alt: '' }) : null, h('b', {}, i + 1)))),
+      h('div', { class: 'row' }, h('button', { class: 'ghost', onclick: async () => setPieces(await pickFile(undefined, true)) }, T('parts_pick'))),
+      h('p', { class: 'hint' }, T('parts_hint')));
+    const sizes = pieces.filter(Boolean).map((m) => m.blob.size);
+    if (!sizes.length) return box;
+    box.append(sizeLine('file_size', sizes, limit));
+    if (sizes.some((n) => n > limit)) box.append(h('p', { class: 'hint' }, T('file_fit')));
   }
   const files = builds.get(buildKey(scene, sc, settings.rate));
   if (files) box.append(sizeLine('out_size', files.map((f) => f.size), KINDS[sc.kind].limit));
@@ -721,7 +763,7 @@ function editor(sc) {
   box.append(
     h('label', {}, h('span', {}, T('height')), h('div', { class: 'num' }, range, number)),
     h('div', { class: 'row' },
-      sc.source === 'bg' ? preset('h_bg', () => scene.toBackgroundEnd(sc)) : preset('h_file', () => scene.geometry(sc).h),
+      sc.source === 'bg' ? preset('h_bg', () => scene.toBackgroundEnd(sc)) : preset('h_file', () => scene.fileHeight(sc)),
       preset('h_long', () => 2000),
       preset('h_infinite', () => 10000)),
     h('div', { class: 'row' }, h('button', { class: 'ghost', onclick: () => {
@@ -838,7 +880,7 @@ const artworks = {
   /** Reads the full list, hidden artwork included, in the signed-in Steam window. */
   async readAll() {
     const { steamid } = profile;
-    const { items } = await steamJob(this.T('title'), 'manage', { batch: { steamid, kind: this.kind } });
+    const { items } = await steamJob(this.T('title'), 'manage', { batch: { steamid, kind: this.kind, total: scene.workshop || 0 } });
     const open = await this.details(items.map((i) => i.id)).catch(() => null);
     if (profile?.steamid === steamid)
       this.set(steamid, items, open && new Set([...open].filter(([, d]) => d.public).map(([id]) => id)));
@@ -865,9 +907,12 @@ const artworks = {
       this.selected.size ? h('button', { onclick: pick([]) }, T('aw_clear')) : '',
     ] : []));
     $('#aw-grid').replaceChildren(...items.map((i) => this.card(i, shown)));
-    if (!items.length) $('#aw-grid').append(h('div', { class: 'more' }, message || this.T('none')));
+    if (!items.length) $('#aw-grid').append(h('div', { class: 'more' }, message || (this.missing() ? '' : this.T('none'))));
+    if (!message && this.missing())
+      $('#aw-grid').append(h('div', { class: 'more' }, `${this.missing()} ${T('ws_missing')} `, h('a', { onclick: () => busy || this.readAll().catch(quiet) }, T('ws_read'))));
     this.drawPicked();
   },
+  missing: () => 0,
   /** The game a Workshop item was made for. Pieces made for a profile have none. */
   game: () => '',
   card(item, shown) {
@@ -927,7 +972,9 @@ const artworks = {
     const shown = this.shown();
     if (ids.some((id) => shown.has(id))) {
       retryLater(steamid, 3, 3); // A showcase lost its content. Steam needs a moment to show that.
-    } else if (this === artworks) {
+    } else if (this === workshop) {
+      scene.workshop = Math.max(0, (scene.workshop || 0) - ids.length);
+    } else {
       // Only the "+ N" box changes, which needs nothing from Steam.
       scene.artworks = Math.max(0, scene.artworks - ids.length);
       drawList();
@@ -1053,11 +1100,49 @@ const artworks = {
 };
 /** The same list for Workshop items. */
 const workshop = Object.assign(Object.create(artworks), {
+  // Its own state. Anything missing here would be read from the artwork list.
+  owner: '',
+  items: null,
+  publicIds: null,
   selected: new Set(),
+  run: 0,
+  loading: '',
   kind: 'workshop',
   T: (key) => T(`ws_${key}`),
   pages: (getPage) => readAllWalls(getPage, readShop, 30),
   game: (item) => (item.appid === PIECE_APP ? '' : item.app || item.appid),
+  /** Steam leaves profile pieces out of the public page, so those known from elsewhere are added. */
+  async readPublic(steamid) {
+    const current = profile.showcases?.current || [];
+    let items = [];
+    let error = null;
+    try {
+      items = await artworks.readPublic.call(this, steamid);
+    } catch (e) {
+      error = e;
+    }
+    const sent = (await api('uploads').catch(() => [])).filter((u) => u.kind === 'workshop').map((u) => u.id);
+    const have = new Set(items.map((i) => i.id));
+    const ids = [...new Set([...current.filter((c) => c.type === 12).flatMap((c) => c.files), ...sent])].filter((id) => id !== '0' && !have.has(id));
+    const more = ids.length ? await this.details(ids).catch(() => new Map()) : new Map();
+    for (const d of more.values())
+      if (d.public && d.creator === steamid) items.push({ id: d.id, appid: d.appid, image: d.image, title: d.title, app: '', long: d.appid === PIECE_APP });
+    if (error && !items.length) throw error;
+    return items.sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? 1 : -1));
+  },
+  /** How many the profile counts that are not on this list. A signed-in list is complete. */
+  missing() {
+    return this.items && !this.publicIds ? Math.max(0, (scene.workshop || 0) - this.items.length) : 0;
+  },
+  asked: '', // SteamID the full list was already asked for by itself
+  async load() {
+    await artworks.load.call(this);
+    // On the user's own profile the rest is read without being asked.
+    const { steamid } = profile;
+    if (busy || !this.isOpen() || !this.missing() || settings.me !== steamid || this.asked === steamid) return;
+    this.asked = steamid;
+    this.readAll().catch(quiet);
+  },
 });
 let library = artworks; // The one on screen
 function showLibrary(which) {
@@ -1450,6 +1535,10 @@ function onMessage(msg) {
     case 'step':
       return report(`${T('s_' + msg.key)}  ${msg.detail}`);
     case 'signed_in':
+      if (msg.steamid && settings.me !== msg.steamid) {
+        settings.me = msg.steamid; // Kept on this computer only.
+        saveSettings();
+      }
       return busy ? undefined : toast(T('signed_in'));
     case 'verified': {
       if (!settling) return;
@@ -1465,6 +1554,10 @@ function onMessage(msg) {
       return loadProfile(msg.steamid, { fresh: true, must: 10, mini: equipped }).finally(() => { settling = false; });
     }
     case 'signed_out':
+      if (msg.ok) {
+        delete settings.me;
+        saveSettings();
+      }
       return toast(T(msg.ok ? 'signed_out' : 'sign_out_failed'), !msg.ok);
     case 'agreement':
       toast(T('agreement'), true);
