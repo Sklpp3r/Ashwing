@@ -285,7 +285,8 @@ fn main() {
                                 steam = SteamWindow::new(target, listener.clone());
                             }
                             if let Some(s) = &steam {
-                                let _ = s.view.load_url(steam_web::SHOWCASE_PAGE);
+                                let wall = msg["page"] == "wall";
+                                let _ = s.view.load_url(if wall { steam_web::WALL_PAGE } else { steam_web::SHOWCASE_PAGE });
                                 steam_web::WARM.store(true, Ordering::Relaxed);
                             }
                         }

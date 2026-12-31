@@ -83,6 +83,12 @@ pub struct Manage {
     action: Option<String>,
     #[serde(default)]
     ids: Vec<String>,
+    /// The app each one belongs to, by id.
+    #[serde(default)]
+    apps: std::collections::BTreeMap<String, String>,
+    /// The ones only the account itself can see.
+    #[serde(default)]
+    hidden: Vec<String>,
 }
 
 /// Artwork uploaded from the Artwork tab, without placing it anywhere.
@@ -141,10 +147,12 @@ pub fn forget(id: &str) {
     store::edit_uploads(|l| l.retain(|u| u.id != id));
 }
 
-/// Set while the Steam window has SHOWCASE_PAGE open for a job that has not started yet.
+/// Set while the Steam window has a page open for a job that has not started yet.
 pub static WARM: AtomicBool = AtomicBool::new(false);
 /// Shows who is signed in. Not the profile itself, because Steam limits how often that is opened.
 pub const ACCOUNT_PAGE: &str = "https://steamcommunity.com/my/images/";
+/// The list that also holds the form for deleting several at once.
+pub const WALL_PAGE: &str = "https://steamcommunity.com/my/images/?p=1&sort=newestfirst&view=grid";
 pub const SHOWCASE_PAGE: &str = "https://steamcommunity.com/my/edit/showcases";
 const CANCELLED: &str = "Cancelled";
 const MY_WORKSHOP: u32 = 12;
@@ -554,9 +562,9 @@ impl Session {
         {
             return Err("Bad request".into());
         }
-        self.sign_in_as(&m.steamid)?;
+        self.is_me(self.sign_in_at(WALL_PAGE)?, &m.steamid)?;
         self.step(if action == Some("delete") { "delete" } else { "artworks" }, "");
-        let result = self.run_manage(json!({ "steamid": m.steamid, "action": action, "ids": m.ids }))?;
+        let result = self.run_manage(json!({ "steamid": m.steamid, "action": action, "ids": m.ids, "apps": m.apps, "hidden": m.hidden }))?;
         if let (Some("delete"), Some(left)) = (action, result["left"].as_array()) {
             for id in m.ids.iter().filter(|id| !left.iter().any(|l| l == id.as_str())) {
                 forget(id);

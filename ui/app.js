@@ -817,17 +817,21 @@ const artworks = {
     for (const id of this.selected) if (!ids.has(id)) this.selected.delete(id);
     this.draw();
   },
-  /** Runs a job in the signed-in Steam window and takes over the full list it returns. */
-  async manage(action, ids = []) {
+  /** Reads the full list, hidden artwork included, in the signed-in Steam window. */
+  async readAll() {
     const { steamid } = profile;
-    const result = await steamJob(T(action === 'delete' ? 'del' : 'tab_artworks'), 'manage', { batch: { steamid, action, ids } });
-    // Deleting tells nothing new about what is public.
-    const open = action === 'delete' ? null
-      : await api('details', JSON.stringify(result.items.map((i) => i.id))).then((l) => l.filter((d) => d.public), () => null);
+    const { items } = await steamJob(T('tab_artworks'), 'manage', { batch: { steamid } });
+    const open = await this.details(items.map((i) => i.id)).catch(() => null);
     if (profile?.steamid === steamid)
-      this.set(steamid, result.items, open ? new Set(open.map((i) => i.id)) : action === 'delete' ? this.publicIds : null);
-    return result;
+      this.set(steamid, items, open && new Set([...open].filter(([, d]) => d.public).map(([id]) => id)));
   },
+  /** Deletes or hides the chosen ones. */
+  change(action, ids) {
+    const apps = Object.fromEntries(this.items.filter((i) => ids.includes(i.id)).map((i) => [i.id, String(i.appid || 767)]));
+    return steamJob(T(action === 'delete' ? 'del' : 'tab_artworks'), 'manage', { batch: { steamid: profile.steamid, action, ids, apps, hidden: ids.filter((id) => !this.publicIds?.has(id)) } });
+  },
+  /** What Steam shows everybody about these, by id. Not part of its request limit. */
+  details: async (ids) => new Map((await api('details', JSON.stringify(ids))).map((d) => [d.id, d])),
 
   draw(message) {
     const items = message ? [] : this.items || [];
@@ -873,6 +877,7 @@ const artworks = {
     const ids = [...this.selected];
     const shown = this.shown();
     const used = ids.filter((id) => shown.has(id)).length;
+    send('warm', { page: 'wall' }); // Opens Steam while the question is being read.
     modal(T('aw_delete_title'), [
       h('p', {}, `${ids.length} ${T('aw_delete_text')}`),
       ...(used ? [h('p', { class: 'warn' }, `${used} ${T('aw_delete_shown')}`)] : []),
@@ -882,25 +887,45 @@ const artworks = {
     ]);
   },
   async remove(ids) {
-    const { left = [], unsure } = await this.manage('delete', ids);
-    const gone = ids.filter((id) => !left.includes(id));
-    if (unsure) toast(T('aw_unsure'));
-    else if (gone.length) toast(`${gone.length} ${T('aw_deleted')}`);
+    const { steamid } = profile;
+    const { left = [], unsure } = (await this.change('delete', ids)) || {};
+    ids = ids.filter((id) => !left.includes(id));
+    if (profile?.steamid !== steamid) return;
+    // Steam took the request, so they disappear here at once. Whether it kept its word is checked after.
+    const before = this.items;
+    const seen = ids.filter((id) => this.publicIds?.has(id));
+    this.set(steamid, before.filter((i) => !ids.includes(i.id)), this.publicIds);
     if (left.length) toast(`${left.length} ${T('aw_left')}`, true);
-    if (!gone.length) return;
+    else if (unsure) toast(T('aw_unsure'), true);
+    else toast(`${ids.length} ${T('aw_deleted')}`);
+    this.checkGone(steamid, before.filter((i) => seen.includes(i.id)));
     const shown = this.shown();
-    if (gone.some((id) => shown.has(id))) {
-      await loadProfile(profile.steamid, { fresh: true, must: 3 }); // A showcase lost its content.
+    if (ids.some((id) => shown.has(id))) {
+      retryLater(steamid, 3, 3); // A showcase lost its content. Steam needs a moment to show that.
     } else {
       // Only the "+ N" box changes, which needs nothing from Steam.
-      scene.artworks = Math.max(0, scene.artworks - gone.length);
+      scene.artworks = Math.max(0, scene.artworks - ids.length);
       drawList();
       redraw();
     }
   },
+  /** Brings back what Steam did not delete after all. */
+  async checkGone(steamid, items) {
+    for (const wait of [3000, 7000, 15000]) {
+      await new Promise((r) => setTimeout(r, wait));
+      const now = await this.details(items.map((i) => i.id)).catch(() => null);
+      if (now) items = items.filter((i) => now.get(i.id)?.public);
+      if (!items.length) return;
+    }
+    if (this.owner !== steamid || !this.items) return;
+    const known = new Set(this.items.map((i) => i.id));
+    this.set(steamid, [...items.filter((i) => !known.has(i.id)), ...this.items], this.publicIds);
+    toast(`${items.length} ${T('aw_left')}`, true);
+  },
   askVisibility() {
     if (busy) return;
     const ids = [...this.selected];
+    send('warm', { page: 'wall' });
     const set = (action) => () => this.setVisibility(ids, action).catch(quiet);
     modal(`${T('aw_see')} (${ids.length})`, [h('p', {}, T('ap_visibility'))], [
       [T('cancel'), closeModal],
@@ -910,9 +935,16 @@ const artworks = {
     ]);
   },
   async setVisibility(ids, action) {
-    await this.manage(action, ids);
-    const right = ids.every((id) => this.publicIds?.has(id) === (action === 'public'));
-    toast(T(right ? 'aw_changed' : 'aw_unsure'), !right);
+    const { steamid } = profile;
+    await this.change(action, ids);
+    if (this.owner !== steamid) return;
+    const open = new Set(this.publicIds || this.items.map((i) => i.id));
+    for (const id of ids) action === 'public' ? open.add(id) : open.delete(id);
+    this.set(steamid, this.items, open);
+    toast(T('aw_changed'));
+    await new Promise((r) => setTimeout(r, 6000));
+    const now = await this.details(ids).catch(() => null);
+    if (now && ids.some((id) => !!now.get(id)?.public !== (action === 'public'))) toast(T('aw_unsure'), true);
   },
 
   async askUpload(queue = []) {
@@ -987,7 +1019,7 @@ const artworks = {
     redraw();
     if (!this.items || this.owner !== steamid) return; // Read when the tab opens.
     // Shown from what Steam says about these items, without reading the whole list again.
-    const known = new Map((await api('details', JSON.stringify(done)).catch(() => [])).map((d) => [d.id, d]));
+    const known = await this.details(done).catch(() => new Map());
     if (this.owner !== steamid || !this.items) return;
     const added = done.map((id) => ({ id, appid: '767', long, image: known.get(id)?.image || '', title: known.get(id)?.title || '' }));
     this.set(steamid, [...added.reverse(), ...this.items.filter((i) => !done.includes(i.id))],
@@ -1447,7 +1479,7 @@ $('#zoom').addEventListener('click', (e) => {
 $('#aw-upload').onclick = () => artworks.askUpload().catch(fail);
 $('#aw-refresh').onclick = () => {
   if (!profile) return toast(T('no_profile'), true);
-  if (!busy) artworks.manage(null).catch(quiet);
+  if (!busy) artworks.readAll().catch(quiet);
 };
 $('#refresh').onclick = () => refreshProfile().catch(fail);
 $('#reset').onclick = () => resetDesign().catch(fail);
