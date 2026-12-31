@@ -195,7 +195,20 @@ pub fn showcases(steamid: &str) -> Res<Value> {
         .map(|c| {
             let slots = c["slots"].as_array().cloned().unwrap_or_default();
             let files: Vec<String> = slots.iter().filter_map(|s| s["publishedfileid"].as_str()).map(String::from).collect();
-            json!({ "type": c["customization_type"], "purchase": id(&c["purchaseid"]), "files": files, "level": c["level"].as_u64().unwrap_or(1) })
+            // What each place of the showcase holds, for changing single ones.
+            let slots: Vec<Value> = slots
+                .iter()
+                .map(|s| {
+                    json!({
+                        "slot": s["slot"].as_u64().unwrap_or(0),
+                        "appid": s["appid"].as_u64().unwrap_or(0).to_string(),
+                        "id": id(&s["publishedfileid"]),
+                        "title": s["title"].as_str().unwrap_or(""),
+                        "text": s["notes"].as_str().unwrap_or(""),
+                    })
+                })
+                .collect();
+            json!({ "type": c["customization_type"], "purchase": id(&c["purchaseid"]), "files": files, "slots": slots, "level": c["level"].as_u64().unwrap_or(1) })
         })
         .collect();
     let purchased: Vec<Value> = list("purchased_customizations")
@@ -207,6 +220,32 @@ pub fn showcases(steamid: &str) -> Res<Value> {
         "current": current,
         "purchased": purchased,
     }))
+}
+
+/// Names and pictures of games, by app id. Not part of the community's request limit.
+pub fn apps(ids: &[String]) -> Res<Vec<Value>> {
+    let mut out = Vec::new();
+    for ids in ids.chunks(80) {
+        let ids: Vec<Value> = ids.iter().filter_map(|i| i.parse::<u32>().ok()).map(|i| json!({ "appid": i })).collect();
+        let input = json!({
+            "ids": ids,
+            "context": { "language": "english", "country_code": "US" },
+            "data_request": { "include_assets": true },
+        });
+        let url = format!("https://api.steampowered.com/IStoreBrowseService/GetItems/v1/?input_json={}", encode(&input.to_string()));
+        let v: Value = serde_json::from_slice(&get(&url, 8 << 20)?).map_err(|_| "Steam sent an unreadable answer.")?;
+        for item in v["response"]["store_items"].as_array().into_iter().flatten() {
+            let (path, file) = (item["assets"]["asset_url_format"].as_str(), item["assets"]["small_capsule"].as_str());
+            if let (Some(path), Some(file), Some(app)) = (path, file, item["appid"].as_u64()) {
+                out.push(json!({
+                    "appid": app.to_string(),
+                    "name": item["name"],
+                    "image": format!("https://shared.fastly.steamstatic.com/store_item_assets/{}", path.replace("${FILENAME}", file)),
+                }));
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// What Steam shows everybody about uploaded items: {id, public, gone, image, title, creator, appid}. This server is
@@ -339,7 +378,9 @@ pub fn profile(input: &str, fresh: bool) -> Res<Value> {
         }
     };
     let mut v: Value = serde_json::from_slice(&kept.data).map_err(|e| e.to_string())?;
-    if v["showcases"].is_null() {
+    // Also asked again for copies kept by an older version, which know less about each showcase.
+    let old = v["showcases"]["current"].as_array().is_some_and(|l| l.iter().any(|c| c["slots"].is_null()));
+    if old || v["showcases"].is_null() {
         // This list comes from another server without that limit, so a failure is not kept.
         v["showcases"] = showcases(v["steamid"].as_str().unwrap_or("")).unwrap_or(Value::Null);
     }

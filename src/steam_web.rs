@@ -53,6 +53,9 @@ pub struct Plan {
 #[derive(Deserialize)]
 struct Showcase {
     existing: Option<usize>,
+    /// Changes to one that is already on the profile: its full new content.
+    #[serde(default)]
+    edit: Value,
     #[serde(rename = "type", default)]
     kind: u32,
     #[serde(default)]
@@ -535,6 +538,13 @@ impl Session {
         Ok(())
     }
 
+    /// The games the account owns.
+    pub fn games(&self, steamid: &str) -> Res<Value> {
+        self.sign_in_as(steamid)?;
+        self.step("games", "");
+        self.eval(&format!("{}\n{}", include_str!("js/session.js"), include_str!("js/games.js")), 60)
+    }
+
     fn run_manage(&self, params: Value) -> Res<Value> {
         let js = include_str!("js/manage.js").replacen("__PARAMS__", &params.to_string(), 1);
         self.eval(&format!("{}\n{js}", include_str!("../ui/wall.js")), 180)
@@ -881,7 +891,7 @@ impl Session {
         let mut placed = Vec::new();
         for sc in &plan.showcases {
             if let Some(index) = sc.existing {
-                placed.push(json!({ "existing": index }));
+                placed.push(json!({ "existing": index, "edit": sc.edit }));
                 continue;
             }
             let mut items = Vec::new();
@@ -947,11 +957,17 @@ fn verify(steamid: &str, placed: &[Value]) -> bool {
         std::thread::sleep(Duration::from_millis(wait));
         let Ok(info) = crate::net::showcases(steamid) else { continue };
         let current = info["current"].as_array().cloned().unwrap_or_default();
-        let ok = placed.iter().filter(|p| p["existing"].is_null()).all(|p| {
+        let wanted = placed.iter().map(|p| if p["existing"].is_null() { p } else { &p["edit"] });
+        let ok = wanted.filter(|p| !p.is_null()).all(|p| {
             current.iter().any(|c| {
                 c["type"] == p["type"]
                     && p["items"].as_array().is_none_or(|items| {
-                        items.iter().all(|i| c["files"].as_array().is_some_and(|f| f.contains(&i["id"])))
+                        items.iter().all(|i| match i["id"].as_str() {
+                            Some("0") => true, // Emptied, or a showcase of games.
+                            _ => c["files"].as_array().is_some_and(|f| f.contains(&i["id"])),
+                        }) && (c["type"] != 2 && c["type"] != 6 || items.iter().all(|i| {
+                            c["slots"].as_array().is_some_and(|l| l.iter().any(|s| s["slot"] == i["slot"] && s["appid"] == i["appid"]))
+                        }))
                     })
             })
         });

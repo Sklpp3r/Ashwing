@@ -195,6 +195,8 @@ class Scene {
     this.frame = frame;
     this.live = [];
     this.small = new WeakMap();
+    this.ids = new WeakMap(); // Design ids of the showcases that are on the profile already, by element.
+    this.views = new WeakMap(); // Those with changes made here, as they will look.
     this.token = 0;
     const tick = () => {
       this.draw();
@@ -248,7 +250,8 @@ class Scene {
       e.preventDefault();
       const mine = e.target.closest('[data-rs]');
       if (mine && e.target.closest('.rs-save')) return this.onsave?.(mine.dataset.rs);
-      if (mine) this.onpick?.(mine.dataset.rs);
+      const id = mine ? mine.dataset.rs : this.ids.get([...(this.area?.children || [])].find((c) => c.contains(e.target)));
+      if (id) this.onpick?.(id);
     });
     d.addEventListener('keydown', (e) => e.key === 'Escape' && this.onescape?.());
     this.page = d.querySelector('div.profile_page');
@@ -347,12 +350,76 @@ class Scene {
     return Math.max(0, this.artworks + added - 2);
   }
 
+  /** A showcase of the profile with the changes made to it here. Steam draws only the filled places, in order. */
+  edited(sc) {
+    const base = this.existing[sc.index];
+    if (!base) return null;
+    const key = JSON.stringify(sc.edit);
+    const known = this.views.get(sc);
+    if (known?.key === key && known.base === base) return known.el;
+    const el = base.cloneNode(true);
+    const { type, filled = [], items = {}, title, text } = sc.edit;
+    const put = (box, item) => {
+      const img = box?.querySelector('img:not(.play_video_icon)');
+      if (!img || !item.image) return;
+      img.removeAttribute('srcset');
+      img.src = item.image;
+      const name = box.querySelector('.screenshot_showcase_itemname');
+      if (name) name.textContent = item.name || '';
+    };
+    const all = (q) => [...el.querySelectorAll(q)];
+    if (type === 8) {
+      const head = el.querySelector('.profile_customization_header');
+      const notes = el.querySelector('.showcase_notes');
+      if (head && title !== undefined) head.textContent = title;
+      if (notes && text !== undefined) notes.innerHTML = bbcode(text);
+    } else if (type === 6) {
+      const item = items[0];
+      put(el.querySelector('.favoritegame_showcase_game'), item || {});
+      const name = el.querySelector('.showcase_item_detail_title a');
+      if (name && item) name.textContent = item.name;
+      for (const old of all('.showcase_stats_row, .game_info_stats')) old.remove(); // Numbers of the old game.
+    } else {
+      const boxes = {
+        2: () => all('.showcase_gamecollector_game'),
+        12: () => all('.workshop_showcase_mutiitem_ctn'),
+      }[type]?.() || all('.screenshot_showcase_primary, .screenshot_showcase_smallscreenshot:not(.screenshot_count)');
+      const at = new Map(filled.map((slot, i) => [slot, boxes[i]]));
+      for (const [slot, item] of Object.entries(items).map(([s, i]) => [+s, i]).sort((a, b) => a[0] - b[0])) {
+        const empty = item.id === '0' && item.appid === '0';
+        if (empty) {
+          at.get(slot)?.remove();
+          at.delete(slot);
+        } else if (at.get(slot)) {
+          put(at.get(slot), item);
+        } else if (boxes[0] && (type === 12 || type === 2)) {
+          const box = boxes[0].cloneNode(true);
+          const next = [...at].filter(([s, b]) => s > slot && b).sort((a, b) => a[0] - b[0])[0];
+          const last = [...at].filter(([s, b]) => s < slot && b).sort((a, b) => b[0] - a[0])[0];
+          if (last) last[1].after(box);
+          else if (next) next[1].before(box);
+          at.set(slot, box);
+          put(box, item);
+        }
+      }
+    }
+    this.views.set(sc, { key, base, el });
+    return el;
+  }
+
   /** Rebuilds the showcase column in the given order. */
   render(list, selected) {
     this.live = [];
     this.more = this.moreArtworks(list);
     const nodes = list.map((sc) => {
-      if (sc.kind === 'existing') return this.existing[sc.index];
+      if (sc.kind === 'existing') {
+        const el = sc.edit ? this.edited(sc) : this.existing[sc.index];
+        if (el) {
+          this.ids.set(el, sc.id);
+          el.classList.toggle('rs-pick', sc.id === selected);
+        }
+        return el;
+      }
       const el = this.build(sc);
       el.dataset.rs = sc.id;
       el.classList.toggle('rs-pick', sc.id === selected);
@@ -634,6 +701,7 @@ class Scene {
   }
 
   scrollTo(id) {
-    this.doc?.querySelector(`[data-rs="${id}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    const el = this.doc?.querySelector(`[data-rs="${id}"]`) || [...(this.area?.children || [])].find((c) => this.ids.get(c) === id);
+    el?.scrollIntoView({ block: 'center', behavior: 'smooth' });
   }
 }

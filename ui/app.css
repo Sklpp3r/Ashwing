@@ -155,6 +155,12 @@ label.check > span { margin: 0; color: inherit; }
 .pieces button { position: relative; aspect-ratio: 1/2; min-height: 0; padding: 0; overflow: hidden; border-radius: 12px; background: #353b41; }
 .pieces button:hover { box-shadow: 0 0 0 2px var(--cyan); }
 .pieces img, .pieces video { width: 100%; height: 100%; object-fit: cover; object-position: top; display: block; }
+.pieces.games { grid-template-columns: repeat(2, 1fr); }
+.pieces.games button { aspect-ratio: 184/69; }
+.grid.pick { max-height: 52vh; overflow: auto; padding: 3px; margin-top: 10px; }
+.grid.pick.games { grid-template-columns: repeat(2, 1fr); }
+.grid.pick.games .item { aspect-ratio: 231/87; }
+#sc-list small.new { color: var(--cyan); }
 .pieces b { position: absolute; left: 50%; bottom: 6px; transform: translateX(-50%); min-width: 20px; font-size: 11px; font-weight: 600; line-height: 20px; border-radius: 99px; background: #0c0e10c8; color: var(--text); }
 .body .num { display: flex; gap: 10px; align-items: center; }
 .body .num input[type=number] { width: 84px; flex: none; }

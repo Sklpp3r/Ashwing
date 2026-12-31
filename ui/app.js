@@ -199,6 +199,9 @@ async function readProfile(address, { remember = false, fresh = false, must = 0,
       saved.showcases = [...own, ...existing.map((e) => ({ id: `e${e.index}`, kind: 'existing', index: e.index }))];
     saved.existingCount = existing.length;
     design = saved;
+    // A change belongs to the showcase it was made for.
+    for (const s of design.showcases)
+      if (s.edit && (live(s)?.type !== s.edit.type || live(s)?.purchase !== s.edit.purchase)) delete s.edit;
     if (!design.showcases.some((s) => s.id === selected)) selected = null;
     $('#empty').hidden = true;
     $('#refresh').hidden = false;
@@ -480,12 +483,15 @@ function drawMini() {
 
 // ---- Showcases ----
 
-function addShowcase(kind) {
+/** `instead` is a showcase of the profile whose place the new one takes. */
+function addShowcase(kind, instead = null) {
   if (!profile) return toast(T('no_profile'), true);
   const sc = { id: 'n' + Date.now().toString(36), kind, source: 'bg', h: 800, ext: 'mirror', zoom: 1, ox: 0.5, oy: 0, hidden: true, title: '', text: '' };
   // New ones go above the profile's current showcases, after others added here.
   const at = design.showcases.findIndex((s) => s.kind === 'existing');
-  design.showcases.splice(at < 0 ? design.showcases.length : at, 0, sc);
+  if (instead) design.showcases.splice(design.showcases.indexOf(instead), 1, sc);
+  else design.showcases.splice(at < 0 ? design.showcases.length : at, 0, sc);
+  if (instead && kind === 'workshop') sc.count = Math.max(5, Math.ceil((live(instead)?.files.length || 5) / 5) * 5);
   selected = sc.id;
   if (!scene.background && kind !== 'infobox') sc.source = 'file';
   scene.render(design.showcases, selected);
@@ -521,21 +527,20 @@ function drawList() {
   $('#sc-sizes').hidden = !design.showcases.some((s) => s.kind !== 'existing' && s.kind !== 'infobox');
   $('#sc-list').replaceChildren(...design.showcases.map((sc) => {
     const own = sc.kind !== 'existing';
-    const open = own && sc.id === selected;
+    const open = sc.id === selected;
     const li = h('li', { class: open ? 'on' : '', draggable: true });
     li.append(h('div', { class: 'bar', onclick: () => {
-      if (!own) return;
       selected = open ? null : sc.id;
       drawList();
       redraw();
       if (selected) scene.scrollTo(sc.id);
-    } }, h('b', {}, label(sc)), own ? null : h('small', {}, T(isEmpty(sc) ? 'is_empty' : 'on_profile')),
+    } }, h('b', {}, label(sc)), own ? null : h('small', { class: sc.edit ? 'new' : '' }, T(sc.edit ? 'ex_edited' : isEmpty(sc) ? 'is_empty' : 'on_profile')),
       h('button', { title: T('remove'), 'aria-label': T('remove'), onclick: (e) => {
         e.stopPropagation();
         design.showcases = design.showcases.filter((s) => s !== sc);
         changed(true);
       } }, '✕')));
-    if (open) li.append(editor(sc));
+    if (open) li.append(own ? editor(sc) : existingEditor(sc));
     li.ondragstart = (e) => {
       if (e.target !== li || document.activeElement?.closest('.body')) return e.preventDefault();
       dragged = sc;
@@ -567,6 +572,178 @@ const mb = (n) => (n < 1e5 ? `${Math.max(1, Math.round(n / 1e3))} KB`
 /** Sizes next to Steam's limit, red when one is over it. */
 const sizeLine = (key, list, limit) =>
   h('p', { class: list.some((n) => n > limit) ? 'size over' : 'size' }, `${T(key)}: ${list.map(mb).join(' + ')} / ${mb(limit)}`);
+
+// ---- Showcases that are already on the profile ----
+
+const GAMES = [2, 6]; // Game Collector and Favorite Game
+/** What Steam says about one of them now. */
+const live = (sc) => profile?.showcases?.current[sc.index];
+const pictures = new Map(); // By artwork id, or "app " and the game's id. Empty while on its way.
+const pictureKey = (item) => (item.id !== '0' ? item.id : item.appid !== '0' ? `app ${item.appid}` : '');
+
+/** Its places as they will be: what is on the profile, with the changes made here. */
+const placesOf = (sc) => (live(sc)?.slots || []).map((s) => ({ slot: s.slot, appid: s.appid, id: s.id, ...sc.edit?.items[s.slot] })).sort((a, b) => a.slot - b.slot);
+
+function editExisting(sc, change, list = true) {
+  const now = live(sc);
+  const filled = now.slots.filter((s) => pictureKey(s)).map((s) => s.slot).sort((a, b) => a - b);
+  sc.edit = { type: now.type, purchase: now.purchase, filled, items: {}, ...sc.edit, ...change };
+  const same = Object.entries(sc.edit.items).every(([slot, i]) => {
+    const old = now.slots.find((s) => s.slot === +slot);
+    return old && pictureKey(old) === pictureKey(i);
+  });
+  const [first = {}] = now.slots;
+  if (same && (sc.edit.title ?? first.title) === first.title && (sc.edit.text ?? first.text) === first.text) delete sc.edit;
+  changed(list);
+}
+
+/** Puts something into one place. If it is in another one already, the two change places. */
+function putInto(sc, slot, item) {
+  const places = placesOf(sc);
+  const old = places.find((p) => p.slot === slot);
+  const twin = pictureKey(item) && places.find((p) => p.slot !== slot && pictureKey(p) === pictureKey(item));
+  const items = { ...sc.edit?.items, [slot]: item };
+  if (twin && (pictureKey(old) || !GAMES.includes(live(sc).type)))
+    items[twin.slot] = { appid: old.appid, id: old.id, image: old.image || pictures.get(pictureKey(old)) || '', name: old.name || '' };
+  editExisting(sc, { items });
+}
+
+/** Gets the pictures of what is in a showcase, then draws the list again. */
+async function loadPictures(places) {
+  const missing = [...new Set(places.map(pictureKey))].filter((k) => k && !pictures.has(k));
+  if (!missing.length) return;
+  for (const k of missing) pictures.set(k, '');
+  const apps = missing.filter((k) => k.startsWith('app ')).map((k) => k.slice(4));
+  const files = missing.filter((k) => !k.startsWith('app '));
+  try {
+    if (files.length) for (const d of (await artworks.details(files)).values()) pictures.set(d.id, d.image);
+    if (apps.length) for (const a of await api('apps', JSON.stringify(apps))) pictures.set(`app ${a.appid}`, a.image);
+    drawList();
+  } catch {
+    for (const k of missing) pictures.delete(k); // Asked again when it is opened the next time.
+  }
+}
+
+function existingEditor(sc) {
+  const box = h('div', { class: 'body' });
+  const now = live(sc);
+  const onSteam = () => h('div', { class: 'row' }, h('button', { class: 'do-load', onclick: () => send('open', { url: 'https://steamcommunity.com/my/edit/showcases' }) }, T('ex_steam')));
+  if (!now?.slots) {
+    box.append(h('p', { class: 'hint' }, T('ex_private')), onSteam());
+    return box;
+  }
+  const kind = kindOf(now.type);
+  const games = GAMES.includes(now.type);
+  if (kind === 'infobox') {
+    const [first = { title: '', text: '' }] = now.slots;
+    const title = h('input', { value: sc.edit?.title ?? first.title, oninput: () => editExisting(sc, { title: title.value }, false) });
+    const text = h('textarea', { rows: 7, value: sc.edit?.text ?? first.text, oninput: () => editExisting(sc, { text: text.value }, false) });
+    box.append(h('label', {}, h('span', {}, T('title')), title), h('label', {}, h('span', {}, T('text')), text), h('p', { class: 'hint' }, T('infobox_hint')));
+  } else if (kind || games) {
+    const places = placesOf(sc);
+    const pick = games ? pickGame : pickUpload;
+    box.append(
+      h('div', { class: games ? 'pieces games' : 'pieces' }, ...places.map((p, i) => {
+        const src = p.image || pictures.get(pictureKey(p));
+        return h('button', { title: p.name || T('ex_change'), 'aria-label': `${T('ex_change')} ${i + 1}`, onclick: () => busy || pick(sc, p).catch(quiet) },
+          src ? h('img', { src, alt: '' }) : null, h('b', {}, i + 1));
+      })),
+      h('p', { class: 'hint' }, T(games ? 'ex_games_hint' : 'ex_hint')));
+    if (kind) box.append(h('div', { class: 'row' }, h('button', { class: 'do-add', onclick: () => addShowcase(kind, sc) }, T('ex_new'))));
+    loadPictures(places);
+  } else {
+    box.append(h('p', { class: 'hint' }, T('ex_other')), onSteam());
+  }
+  if (sc.edit) box.append(h('div', { class: 'row' }, h('button', { class: 'do-undo', onclick: () => {
+    delete sc.edit;
+    changed(true);
+  } }, T('ex_undo'))));
+  return box;
+}
+
+/** Chooses one of the uploads for a place. */
+async function pickUpload(sc, place) {
+  const lib = kindOf(live(sc).type) === 'workshop' ? workshop : artworks;
+  if (!lib.items) {
+    modal(T('ex_pick'), [h('p', {}, T('loading'))], [[T('cancel'), closeModal]]);
+    await lib.load();
+    if (!$('#modal').open) return; // Closed meanwhile.
+    if (!lib.items) {
+      closeModal();
+      return toast(T('aw_limited'), true);
+    }
+  }
+  const items = lib.items.filter((i) => !lib.publicIds || lib.publicIds.has(i.id)); // Nobody else would see a hidden one.
+  const choose = (item) => {
+    closeModal();
+    if (item.image) pictures.set(item.id, item.image);
+    putInto(sc, place.slot, item);
+  };
+  modal(T('ex_pick'), [items.length
+    ? h('div', { class: 'grid small pick' }, ...items.map((i) => h('button', { class: i.id === place.id ? 'item on' : 'item', title: i.title || i.id, onclick: () => choose({ appid: String(i.appid || 767), id: i.id, image: i.image, name: i.title || '' }) },
+      h('img', { src: i.image, alt: '', loading: 'lazy' }))))
+    : h('p', {}, lib.T('none'))], [
+    ...(lib.missing() ? [[T('ws_read'), () => {
+      closeModal();
+      lib.readAll().then(() => pickUpload(sc, place)).catch(quiet);
+    }, 'do-load']] : []),
+    ...(place.id !== '0' ? [[T('ex_clear'), () => choose({ appid: '0', id: '0', image: '', name: '' }), 'danger']] : []),
+    [T('cancel'), closeModal],
+  ]);
+}
+
+/** Chooses one of the account's games for a place. The list is read once and kept on this computer. */
+async function pickGame(sc, place, again = false) {
+  const { steamid } = profile;
+  const key = `games ${steamid}`;
+  let list = null;
+  try {
+    list = again ? null : JSON.parse(localStorage.getItem(key));
+  } catch {}
+  if (!list?.length) {
+    list = await steamJob(T('ex_game'), 'games', { steamid });
+    try {
+      localStorage.setItem(key, JSON.stringify(list));
+    } catch {}
+  }
+  if (!list.length) return toast(T('ex_no_games'), true);
+  const search = h('input', { class: 'wide', type: 'search', placeholder: T('ex_search') });
+  const grid = h('div', { class: 'grid pick games' });
+  let run = 0;
+  const show = async () => {
+    const mine = ++run;
+    const word = search.value.trim().toLowerCase();
+    const found = list.filter((g) => g.name.toLowerCase().includes(word)).slice(0, 40);
+    const rows = found.map((g) => {
+      const img = h('img', { alt: '' });
+      return { g, img, el: h('button', { class: g.appid === place.appid ? 'item on' : 'item', title: g.name, onclick: () => {
+        closeModal();
+        putInto(sc, place.slot, { appid: g.appid, id: '0', image: pictures.get(`app ${g.appid}`) || '', name: g.name });
+      } }, img, h('span', {}, g.name)) };
+    });
+    grid.replaceChildren(...rows.map((r) => r.el));
+    const missing = found.filter((g) => !pictures.get(`app ${g.appid}`)).map((g) => g.appid);
+    if (missing.length) {
+      await new Promise((r) => setTimeout(r, 250)); // While still typing, only the last word counts.
+      if (mine !== run) return;
+      for (const a of await api('apps', JSON.stringify(missing)).catch(() => [])) pictures.set(`app ${a.appid}`, a.image);
+    }
+    if (mine !== run) return;
+    for (const { g, img } of rows) {
+      const src = pictures.get(`app ${g.appid}`);
+      if (src) img.src = src;
+    }
+  };
+  search.oninput = show;
+  modal(T('ex_game'), [search, grid], [
+    [T('ex_reload'), () => {
+      closeModal();
+      pickGame(sc, place, true).catch(quiet);
+    }, 'do-load'],
+    [T('cancel'), closeModal],
+  ]);
+  show();
+}
 
 /** Controls of one showcase. */
 function editor(sc) {
@@ -1263,7 +1440,8 @@ function changes() {
   const added = fresh();
   const removed = existing.filter((e) => !order.includes(e.index));
   const moved = order.some((v, i) => i && v < order[i - 1]);
-  return { items, picture, added, removed, moved, place: !!(added.length || removed.length || moved) };
+  const edited = design.showcases.filter((s) => s.edit);
+  return { items, picture, added, removed, edited, moved, place: !!(added.length || removed.length || edited.length || moved) };
 }
 
 const kindName = (kind) => T({ background: 'tab_background', frame: 'k_frame', avatar: 'k_avatar', mini: 'k_mini' }[kind]);
@@ -1332,8 +1510,9 @@ function askApply() {
   const body = [
     ...list('ap_equip', equip),
     ...list('ap_upload', c.added.map((s) => T(s.kind))),
+    ...list('ap_edit', c.edited.map(label)),
     ...list('ap_removed', c.removed.map((e) => label({ kind: 'existing', index: e.index }))),
-    c.moved && !c.added.length ? h('p', {}, T('ap_order')) : null,
+    c.moved && !c.added.length && !c.edited.length ? h('p', {}, T('ap_order')) : null,
     ...(hasFiles ? [
       h('label', {}, h('span', {}, T('ap_visibility')), visibility),
       c.added.some((s) => s.kind === 'workshop') ? h('p', { class: 'hint' }, T('ap_ws')) : null,
@@ -1360,6 +1539,17 @@ let applying = null; // The run whose files are being built or uploaded.
 let buildError = null;
 let equipped = false; // The last apply changed what the mini profile shows.
 let settling = false; // Applied, but the profile here is still the old one.
+/** The full new content of a changed showcase. */
+function editPlan(sc) {
+  const [first = {}] = live(sc).slots;
+  const { type, purchase, items, title = first.title || '', text = first.text || '' } = sc.edit;
+  return {
+    type, purchase, title, text,
+    items: placesOf(sc).filter((p) => pictureKey(p) || items[p.slot])
+      .map((p) => ({ slot: p.slot, appid: p.appid, id: p.id, changed: !!items[p.slot] })),
+  };
+}
+
 async function runApply(c, certified) {
   const run = applying = { steamid: profile.steamid, before: api('uploads').catch(() => null) };
   buildError = null;
@@ -1392,7 +1582,7 @@ async function runApply(c, certified) {
         placeShowcases: c.place,
         visibility: settings.visibility,
         certified,
-        showcases: design.showcases.map((s) => s.kind === 'existing' ? { existing: s.index } : {
+        showcases: design.showcases.map((s) => s.kind === 'existing' ? { existing: s.index, edit: s.edit ? editPlan(s) : null } : {
           type: KINDS[s.kind].steam,
           title: titleOf(s, INVISIBLE.box),
           text: s.text || '',

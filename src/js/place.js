@@ -51,7 +51,7 @@ if (P.showcases.length > selects.length)
 const used = P.showcases.filter((s) => s.existing !== undefined).map((s) => current[s.existing]);
 const isUsed = (type, purchase) => used.some((u) => u.type === type && u.purchase === purchase);
 const wanted = P.showcases.map((s) => {
-  if (s.existing !== undefined) return current[s.existing];
+  if (s.existing !== undefined) return s.edit ? { ...current[s.existing], config: s.edit } : current[s.existing];
   const ids = ['0', ...bought.filter((b) => b.type === s.type).map((b) => b.purchase)];
   const purchase = ids.find((id) => !isUsed(s.type, id) && optionFor(selects[0], s.type, id));
   if (purchase === undefined) throw new Error(`Steam does not offer another showcase of type ${s.type} to this account.`);
@@ -113,13 +113,14 @@ for (const w of wanted) {
     }
     continue;
   }
-  const ids = await waitFields(w, 'publishedfileid');
+  // Steam's page has no fields for the Workshop showcase and those with games.
+  const ids = [2, 6, 12].includes(w.type) ? new Map() : await waitFields(w, 'publishedfileid');
   const apps = fields(w, 'appid');
   // A second row exists only on an upgraded showcase.
   const room = Math.max(ids.size, ...P.info.current.filter((c) => c.type === 12).map((c) => 5 * (c.level || 1)));
   if (w.type === 12 && ids.size && w.config.items.some((item) => item.slot >= room))
     throw new Error(`This account's Workshop showcase has room for ${room} pieces only. Upgrade it in the Points Shop for more.`);
-  if (w.config.items.every((item) => ids.has(item.slot))) {
+  if (ids.size && w.config.items.every((item) => ids.has(item.slot))) {
     for (const [slot, el] of ids) {
       const item = w.config.items.find((i) => i.slot === slot);
       el.value = item ? item.id : '0';
@@ -127,10 +128,18 @@ for (const w of wanted) {
     }
   } else {
     // No fields for this kind: save each slot on its own.
+    const games = w.type === 2 || w.type === 6;
     for (const item of w.config.items) {
-      await setSlot(w.type, w.purchase, item.slot, { appid: item.appid, publishedfileid: item.id });
+      if (item.changed === false) continue;
+      await setSlot(w.type, w.purchase, item.slot, games ? { appid: item.appid } : { appid: item.appid, publishedfileid: item.id });
       await sleep(300);
     }
+    // Pieces of an earlier, larger design would stay below the new one.
+    const before = current.find((c) => c.type === w.type && c.purchase === w.purchase)?.slots || [];
+    if (!games)
+      for (const old of before)
+        if (old.id !== '0' && !w.config.items.some((item) => item.slot === old.slot))
+          await setSlot(w.type, w.purchase, old.slot, { appid: 0, publishedfileid: 0 }).catch(() => {});
   }
 }
 

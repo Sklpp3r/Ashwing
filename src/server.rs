@@ -135,6 +135,10 @@ fn route(req: &Request<Vec<u8>>) -> net::Res<Response<Body>> {
             let ids: Vec<String> = serde_json::from_slice(req.body()).map_err(bad)?;
             as_json(&json!(net::details(&ids)?))
         }
+        "/api/apps" if post => {
+            let ids: Vec<String> = serde_json::from_slice(req.body()).map_err(bad)?;
+            as_json(&json!(net::apps(&ids)?))
+        }
         "/api/uploads" => as_json(&json!(store::uploads())),
 
         // Images the user drops in are copied, so a saved design still opens after they move.

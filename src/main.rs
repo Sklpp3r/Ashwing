@@ -347,6 +347,10 @@ fn main() {
                             let _ = proxy.send_event(Ev::ui(json!({ "ev": "done", "ok": false, "error": e.to_string() })));
                         }
                     },
+                    "games" => {
+                        let steamid = arg("steamid");
+                        start_job(&proxy, &listener, &cancel, move |s| s.games(&steamid))
+                    }
                     "report" => open(&store::sub("report").to_string_lossy()),
                     "delete" => {
                         let (steamid, id) = (arg("steamid"), arg("id"));
