@@ -71,14 +71,59 @@ fn notify(listener: &Listener, signal: Signal) {
     }
 }
 
+/// Lets only one Ashwing run at a time: two would clear and overwrite each other's files. Shows the
+/// one that is already open. After an update the old one needs a moment to close.
+#[cfg(windows)]
+fn only_one() -> bool {
+    use windows_sys::Win32::{
+        Foundation::{WAIT_ABANDONED, WAIT_OBJECT_0},
+        System::Threading::{CreateMutexW, WaitForSingleObject},
+        UI::WindowsAndMessaging::{FindWindowW, IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE},
+    };
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let patience = if std::env::args().any(|a| a == RESTARTED) { 20_000 } else { 400 };
+    unsafe {
+        // Never released on purpose. Windows does that when the program ends.
+        let mutex = CreateMutexW(std::ptr::null(), 0, wide("Local\\Ashwing.Running").as_ptr());
+        if mutex.is_null() || matches!(WaitForSingleObject(mutex, patience), WAIT_OBJECT_0 | WAIT_ABANDONED) {
+            return true;
+        }
+        let window = FindWindowW(wide(MAIN_CLASS).as_ptr(), std::ptr::null());
+        if !window.is_null() {
+            if IsIconic(window) != 0 {
+                ShowWindow(window, SW_RESTORE);
+            }
+            SetForegroundWindow(window);
+        }
+        false
+    }
+}
+#[cfg(not(windows))]
+fn only_one() -> bool {
+    true
+}
+
+const RESTARTED: &str = "--restarted";
+#[cfg(windows)]
+const MAIN_CLASS: &str = "Ashwing.Main";
+
 fn main() {
+    if !only_one() {
+        return;
+    }
     server::clean();
     updater::clean();
     let _ = std::fs::create_dir_all(store::dir());
 
     let event_loop: EventLoop<Ev> = EventLoopBuilder::with_user_event().build();
     let proxy = event_loop.create_proxy();
-    let window = WindowBuilder::new()
+    let builder = WindowBuilder::new();
+    #[cfg(windows)]
+    let builder = {
+        use tao::platform::windows::WindowBuilderExtWindows;
+        builder.with_window_classname(MAIN_CLASS)
+    };
+    let window = builder
         .with_title("Ashwing")
         .with_inner_size(LogicalSize::new(1360.0, 860.0))
         .with_min_inner_size(LogicalSize::new(960.0, 600.0))
@@ -90,8 +135,9 @@ fn main() {
     paint_title_bar(&window);
 
     let mut context = WebContext::new(Some(store::sub("ui")));
-    let command_proxy = proxy.clone();
-    let view = WebViewBuilder::new_with_web_context(&mut context)
+    let mut make = || {
+        let command_proxy = proxy.clone();
+        WebViewBuilder::new_with_web_context(&mut context)
         .with_background_color(BACK)
         .with_asynchronous_custom_protocol("rs".into(), |_, request, responder| {
             std::thread::spawn(move || responder.respond(server::handle(request)));
@@ -107,7 +153,17 @@ fn main() {
             NewWindowResponse::Deny
         })
         .with_url(UI)
-        .build(&window);
+        .build(&window)
+    };
+    // Right after another Ashwing closed, its browser may still hold on to the files.
+    let mut view = make();
+    for _ in 0..6 {
+        if view.is_ok() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        view = make();
+    }
     let view = match view {
         Ok(v) => v,
         Err(_) => {
@@ -192,7 +248,7 @@ fn main() {
                     "update" => server::update(proxy.clone(), true),
                     "restart" => {
                         if let Ok(exe) = std::env::current_exe() {
-                            let _ = std::process::Command::new(exe).spawn();
+                            let _ = std::process::Command::new(exe).arg(RESTARTED).spawn();
                         }
                         *flow = ControlFlow::Exit;
                     }

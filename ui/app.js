@@ -150,7 +150,16 @@ function retryLater(steamid, seconds, must) {
   }, seconds * 1000);
 }
 /** `must` is how often to try again by itself while Steam refuses. */
-async function loadProfile(address, { remember = false, fresh = false, must = 0, quietly = false } = {}) {
+let loads = Promise.resolve();
+let lastLoad = 0;
+function loadProfile(address, options) {
+  // One after another: two at once would write into the same preview. Only the newest one waiting counts.
+  const run = ++lastLoad;
+  const job = loads.then(() => (run === lastLoad ? readProfile(address, options) : false));
+  loads = job.catch(() => {});
+  return job;
+}
+async function readProfile(address, { remember = false, fresh = false, must = 0, quietly = false, mini = fresh } = {}) {
   clearTimeout(retryTimer);
   const button = $('#load button');
   button.disabled = true;
@@ -190,8 +199,12 @@ async function loadProfile(address, { remember = false, fresh = false, must = 0,
       if (must) retryLater(p.steamid, p.wait ? p.wait + 5 : 60, must - 1);
     }
     if (p.privacy !== 'public') toast(T('private_profile'), true);
-    p.mini = await api(`mini?id=${p.steamid}&fresh=${+fresh}`).catch(() => ({}));
     await refreshAll();
+    // Only for the small card, so nothing waits for it.
+    api(`mini?id=${p.steamid}&fresh=${+(mini && !p.stale)}`).then((v) => {
+      p.mini = v;
+      if (profile === p) drawMini();
+    }, () => {});
     artworks.profileLoaded();
     return true;
   } catch (e) {
@@ -308,11 +321,16 @@ class Browser {
       clearTimeout(timer);
       timer = setTimeout(() => this.reload(), 350);
     });
-    this.more = h('div', { class: 'more' });
+    this.more = h('div', { class: 'more', onclick: () => this.failed && this.retry() });
     new IntersectionObserver((e) => e[0].isIntersecting && this.next(), { rootMargin: '500px' }).observe(this.more);
   }
   start() {
     if (!this.started) this.reload();
+    else if (this.failed) this.retry();
+  }
+  retry() {
+    this.failed = false;
+    this.next();
   }
   reload() {
     this.started = true;
@@ -320,12 +338,13 @@ class Browser {
     this.cursor = '';
     this.done = false;
     this.loading = false;
+    this.failed = false;
     this.grid.classList.toggle('small', this.cls === 14 || this.cls === 15);
     this.grid.replaceChildren(this.more);
     this.next();
   }
   async next() {
-    if (this.loading || this.done || !this.started) return;
+    if (this.loading || this.done || this.failed || !this.started) return;
     this.loading = true;
     const run = this.run;
     this.more.textContent = T('loading');
@@ -340,13 +359,14 @@ class Browser {
       this.more.textContent = this.done ? (this.grid.children.length > 1 ? '' : T('nothing')) : '';
     } catch (e) {
       if (run !== this.run) return;
-      this.done = true;
-      this.more.textContent = e.message;
+      this.failed = true;
+      this.more.textContent = `${e.message} ${T('retry')}`;
     } finally {
       if (run === this.run) this.loading = false;
     }
     // Re-arm the observer in case the new cards did not push the marker off screen.
-    if (!this.done && run === this.run && this.more.getBoundingClientRect().top < innerHeight + 500) this.next();
+    // Not while the tab is hidden: everything measures 0 there, and the whole catalogue would load.
+    if (!this.done && !this.failed && run === this.run && this.grid.offsetParent && this.more.getBoundingClientRect().top < innerHeight + 500) this.next();
   }
   card(d) {
     const data = d.community_item_data;
@@ -364,6 +384,7 @@ class Browser {
     };
     const img = h('img', { loading: 'lazy', decoding: 'async', alt: '', src: itemUrl(d, small) });
     const card = h('button', { class: 'item', title: item.name, onclick: () => {
+      if (!profile) return toast(T('no_profile'), true);
       this.onpick(item);
       this.mark();
     } }, img, h('span', {}, item.name),
@@ -372,9 +393,15 @@ class Browser {
     if (movie) {
       card.onmouseenter = () => {
         const v = h('video', { muted: true, loop: true, autoplay: true, src: item.url });
-        v.oncanplay = () => card.matches(':hover') && img.replaceWith(v);
+        v.oncanplay = () => card.matches(':hover') && card.video === v && !v.isConnected && img.replaceWith(v);
+        stopVideo(card.video);
+        card.video = v;
       };
-      card.onmouseleave = () => $('video', card)?.replaceWith(img);
+      card.onmouseleave = () => {
+        if (card.video?.isConnected) card.video.replaceWith(img);
+        stopVideo(card.video);
+        card.video = null;
+      };
     }
     card.classList.toggle('on', this.isOn(item));
     return card;
@@ -432,6 +459,7 @@ function drawFilters() {
   });
 }
 
+let miniBack = null;
 function drawMini() {
   const box = $('#mini');
   if (!profile) return box.replaceChildren();
@@ -440,7 +468,12 @@ function drawMini() {
   const url = design.mini?.url || live['video/webm'] || live['video/mp4'];
   const frame = design.frame === 'none' ? null : design.frame?.url || mini.avatar_frame;
   const avatar = design.avatar?.url || (settings.anonymous ? NOBODY : mini.avatar_url || profile.avatar);
-  const back = !url ? null : isVideo(url) ? h('video', { src: url, muted: true, loop: true, autoplay: true }) : h('img', { src: url, alt: '' });
+  // Kept while it stays the same: this runs on every letter typed into the name.
+  if (miniBack?.url !== url) {
+    stopVideo(miniBack?.el);
+    miniBack = { url, el: !url ? null : isVideo(url) ? h('video', { src: url, muted: true, loop: true, autoplay: true }) : h('img', { src: url, alt: '' }) };
+  }
+  const back = miniBack.el;
   box.replaceChildren(h('div', { class: 'mini' }, back,
     h('div', {}, h('figure', {}, h('img', { src: avatar, alt: '' }), frame ? h('img', { src: frame, alt: '' }) : null), design.name || (settings.anonymous ? T('anon_name') : profile.name))));
 }
@@ -461,7 +494,7 @@ function ownedThemes() {
 }
 async function loadThemes() {
   if (busy) return;
-  if (!profile) return toast(T('empty_title'), true);
+  if (!profile) return toast(T('no_profile'), true);
   const { steamid } = profile;
   const list = await steamJob(T('themes_owned'), 'themes', { steamid });
   try {
@@ -514,7 +547,7 @@ function drawThemes() {
 // ---- Showcases ----
 
 function addShowcase(kind) {
-  if (!profile) return toast(T('empty_title'), true);
+  if (!profile) return toast(T('no_profile'), true);
   const sc = { id: 'n' + Date.now().toString(36), kind, source: 'bg', h: 800, ext: 'mirror', zoom: 1, ox: 0.5, oy: 0, hidden: true, title: '', text: '' };
   // New ones go above the profile's current showcases, after others added here.
   const at = design.showcases.findIndex((s) => s.kind === 'existing');
@@ -788,8 +821,9 @@ const artworks = {
   async manage(action, ids = []) {
     const { steamid } = profile;
     const result = await steamJob(T(action === 'delete' ? 'del' : 'tab_artworks'), 'manage', { batch: { steamid, action, ids } });
-    // Deleting tells nothing new about what is public, so it needs no extra request.
-    const open = action === 'delete' ? null : await this.readPublic(steamid).catch(() => null);
+    // Deleting tells nothing new about what is public.
+    const open = action === 'delete' ? null
+      : await api('details', JSON.stringify(result.items.map((i) => i.id))).then((l) => l.filter((d) => d.public), () => null);
     if (profile?.steamid === steamid)
       this.set(steamid, result.items, open ? new Set(open.map((i) => i.id)) : action === 'delete' ? this.publicIds : null);
     return result;
@@ -883,7 +917,7 @@ const artworks = {
 
   async askUpload(queue = []) {
     if (busy) return;
-    if (!profile) return toast(T('empty_title'), true);
+    if (!profile) return toast(T('no_profile'), true);
     const files = await pickFile('.png,.jpg,.jpeg,.gif', true);
     const good = files.filter((f) => /\.(png|jpe?g|gif)$/i.test(f.name));
     if (good.length < files.length) toast(T('aw_type'), true);
@@ -951,9 +985,13 @@ const artworks = {
     if (!done.length) return;
     scene.artworks += done.length; // For the "+ N" box; nothing else on the profile changed.
     redraw();
-    // Steam's list can lag behind, and hidden uploads are only in the signed-in one.
-    await new Promise((r) => setTimeout(r, 1500));
-    await this.load();
+    if (!this.items || this.owner !== steamid) return; // Read when the tab opens.
+    // Shown from what Steam says about these items, without reading the whole list again.
+    const known = new Map((await api('details', JSON.stringify(done)).catch(() => [])).map((d) => [d.id, d]));
+    if (this.owner !== steamid || !this.items) return;
+    const added = done.map((id) => ({ id, appid: '767', long, image: known.get(id)?.image || '', title: known.get(id)?.title || '' }));
+    this.set(steamid, [...added.reverse(), ...this.items.filter((i) => !done.includes(i.id))],
+      this.publicIds && new Set([...this.publicIds, ...done.filter((id) => known.get(id)?.public)]));
   },
 };
 /** Errors of a job. Cancelling is not one. */
@@ -1019,7 +1057,8 @@ const fresh = () => design.showcases.filter((s) => s.kind !== 'existing');
 /** Builds the files of every new showcase. */
 async function buildAll(onProgress, only = null) {
   scene.render(design.showcases, null);
-  await new Promise((ok) => requestAnimationFrame(ok));
+  // The timer is for a minimised window, which draws no frames.
+  await new Promise((ok) => { requestAnimationFrame(ok); setTimeout(ok, 200); });
   scene.rest(true); // The preview would only slow the build down.
   const list = fresh().filter((s) => s.kind !== 'infobox' && (!only || s === only));
   const built = new Map();
@@ -1066,7 +1105,7 @@ async function exportFiles(only = null) {
     const note = uploadNote([...built.keys()]);
     toast(`${T('saved_to')} ${await api('export?folder=' + folder, JSON.stringify({ files: names, note }))}`);
   } catch (e) {
-    fail(e);
+    quiet(e);
   } finally {
     busy = false;
     closeModal();
@@ -1129,13 +1168,13 @@ function offerReplace({ kind, steam }) {
 
 function askApply() {
   if (busy) return;
+  if (!profile) return toast(T('no_profile'), true);
   if (settling) return toast(T('settling'), true);
   if (design.applied) {
     // Still the old profile here. Asks again right away unless Steam said to wait.
     toast(T('limited_later'));
     return loadProfile(profile.steamid, { fresh: true, must: 10, quietly: true });
   }
-  if (!profile) return toast(T('empty_title'), true);
   const c = changes();
   const equip = [...(c.picture ? [`${T('own_picture')}: ${design.avatar.name}`] : []), ...Object.keys(c.items).filter((k) => c.items[k] !== 'none').map((k) => `${kindName(k)}: ${design[k].name}`), ...(c.theme || c.modifier ? [`${T('theme')}: ${design.modifier?.name || c.theme}`] : [])];
   if (!equip.length && !c.place) return toast(T('ap_same'));
@@ -1178,6 +1217,7 @@ function askApply() {
 let report = () => {};
 let applying = null; // The run whose files are being built or uploaded.
 let buildError = null;
+let equipped = false; // The last apply changed what the mini profile shows.
 let settling = false; // Applied, but the profile here is still the old one.
 async function runApply(c, certified) {
   const run = applying = {};
@@ -1297,7 +1337,7 @@ function finished(msg) {
   const equip = r.equip || { done: [], missing: [], failed: [] };
   const shop = (defid) => () => send('shop', { defid });
   for (const kind of equip.missing)
-    body.push(h('p', {}, `${T('r_missing')} ${design[kind].name}. `, h('a', { onclick: shop(design[kind].defid) }, T('r_shop'))));
+    body.push(h('p', {}, `${T('r_missing')} ${design[kind]?.name || kindName(kind)}. `, design[kind]?.defid ? h('a', { onclick: shop(design[kind].defid) }, T('r_shop')) : null));
   if (typeof r.picture === 'string') body.push(h('p', { class: 'warn' }, r.picture));
   for (const text of equip.failed) body.push(h('p', { class: 'warn' }, text));
   if (r.place_error)
@@ -1309,6 +1349,7 @@ function finished(msg) {
   for (const kind of equip.done) if (!design[kind]?.own) design[kind] = null;
   if (r.picture === true) design.avatar = null;
   settling = !!r.verifying;
+  equipped = !!equip.done.length || r.picture === true;
   if (settling) design.applied = design.showcases.filter((s) => s.kind !== 'existing').map((s) => s.id);
   saveDesign();
   modal(T(good ? 'r_ok' : 'r_partly'), body, [
@@ -1320,6 +1361,18 @@ function finished(msg) {
 }
 
 window.onRust = (msg) => {
+  try {
+    return onMessage(msg);
+  } catch (e) {
+    // Whatever went wrong, the window must not stay locked.
+    if (msg.ev === 'done') {
+      busy = false;
+      closeModal();
+    }
+    fail(e);
+  }
+};
+function onMessage(msg) {
   switch (msg.ev) {
     case 'step':
       return report(`${T('s_' + msg.key)}  ${msg.detail}`);
@@ -1336,7 +1389,7 @@ window.onRust = (msg) => {
         toast(T('unverified'), true);
       }
       saveDesign();
-      return loadProfile(msg.steamid, { fresh: true, must: 10 }).finally(() => { settling = false; });
+      return loadProfile(msg.steamid, { fresh: true, must: 10, mini: equipped }).finally(() => { settling = false; });
     }
     case 'signed_out':
       return toast(T(msg.ok ? 'signed_out' : 'sign_out_failed'), !msg.ok);
@@ -1350,14 +1403,14 @@ window.onRust = (msg) => {
       if (msg.state === 'none') return toast(T('up_to_date'));
       if (msg.state === 'failed') {
         b.hidden = true;
-        return fail(`${T('u_failed')}: ${msg.error}`);
+        return msg.quiet ? undefined : fail(`${T('u_failed')}: ${msg.error}`);
       }
       b.hidden = false;
       b.disabled = msg.state !== 'ready';
       b.textContent = `${T(msg.state === 'ready' ? 'u_ready' : 'u_downloading')} ${msg.tag}`;
     }
   }
-};
+}
 
 // ---- Wiring ----
 
@@ -1393,7 +1446,7 @@ $('#zoom').addEventListener('click', (e) => {
 });
 $('#aw-upload').onclick = () => artworks.askUpload().catch(fail);
 $('#aw-refresh').onclick = () => {
-  if (!profile) return toast(T('empty_title'), true);
+  if (!profile) return toast(T('no_profile'), true);
   if (!busy) artworks.manage(null).catch(quiet);
 };
 $('#refresh').onclick = () => refreshProfile().catch(fail);
@@ -1428,6 +1481,7 @@ scene.onpick = (id) => {
 new ResizeObserver(layout).observe($('#stage'));
 
 $('#bg-file').onclick = async () => {
+  if (!profile) return toast(T('no_profile'), true);
   const file = await pickFile();
   if (!file) return;
   try {
@@ -1447,6 +1501,7 @@ $('#bg-reset').onclick = () => {
 };
 $('#th-owned').onclick = () => loadThemes().catch(quiet);
 $('#av-file').onclick = async () => {
+  if (!profile) return toast(T('no_profile'), true);
   const file = await pickFile('.png,.jpg,.jpeg,.gif,.webp');
   if (!file) return;
   try {
@@ -1510,7 +1565,9 @@ $('#set-update').onchange = (e) => {
   settings.auto_update = e.target.checked;
   saveSettings();
 };
-$('#login').onclick = () => send('login');
+$('#login').onclick = () => {
+  if (!busy) steamJob(T('sign_in'), 'login', {}).then(() => toast(T('signed_in')), quiet);
+};
 $('#check-place').onclick = checkAccess;
 $('#logout').onclick = () => send('logout');
 $('#check-update').onclick = () => send('update');

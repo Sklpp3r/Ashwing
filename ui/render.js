@@ -9,7 +9,9 @@ const MAX_ANIMATED = 2500;
 
 async function api(path, body) {
   const options = body === undefined ? undefined : { method: 'POST', body };
-  const res = await fetch('/api/' + path, options);
+  const res = await fetch('/api/' + path, options).catch(() => {
+    throw new Error(T('no_answer'));
+  });
   if (!res.ok) throw new Error(await res.text());
   return res.json();
 }
@@ -219,10 +221,21 @@ async function buildFiles(scene, sc, fps, onProgress) {
   }
 
   const delay = DELAYS[fps] || autoDelay(m, parts);
+  try {
+    return await encode(m, parts, G, delay, { limit: kind.limit, hex, keep_rate: !!DELAYS[fps] }, name, draw, onProgress);
+  } catch (e) {
+    await new Promise((ok) => setTimeout(ok, 300)); // Frames still on their way.
+    for (const p of parts) if (p.id) api(`gif/drop?id=${p.id}`, '').catch(() => {});
+    throw e;
+  }
+}
+
+/** Draws every frame of an animation and has the Rust side turn each piece into a GIF. */
+async function encode(m, parts, G, delay, options, name, draw, onProgress) {
   for (const p of parts) {
     p.ctx = p.canvas.getContext('2d', { alpha: false, willReadFrequently: true });
     p.id = await api('gif/begin', JSON.stringify({
-      name: name(p.slot), w: p.canvas.width, h: p.canvas.height, delay, limit: kind.limit, hex, keep_rate: !!DELAYS[fps],
+      name: name(p.slot), w: p.canvas.width, h: p.canvas.height, delay, ...options,
     }));
   }
   // Each frame is brought to its final size once, and all pieces are cut from that.

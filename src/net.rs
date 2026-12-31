@@ -49,7 +49,8 @@ pub fn agent_no_redirect() -> &'static Agent {
 
 pub fn get(url: &str, limit: u64) -> Res<Vec<u8>> {
     // A connection that went quiet can fail on first use, which says nothing about Steam.
-    let ask = || agent().get(url).call();
+    let secs = if limit > 64 << 20 { 300 } else { 30 };
+    let ask = || agent().get(url).config().timeout_global(Some(Duration::from_secs(secs))).build().call();
     let mut res = ask()
         .or_else(|_| {
             std::thread::sleep(Duration::from_millis(700));
@@ -61,7 +62,7 @@ pub fn get(url: &str, limit: u64) -> Res<Vec<u8>> {
         return Err(RATE_LIMIT.into());
     }
     if status >= 400 {
-        return Err(format!("Steam answered with HTTP {status}"));
+        return Err(format!("The server answered with HTTP {status}."));
     }
     res.body_mut()
         .with_config()
@@ -208,20 +209,42 @@ pub fn showcases(steamid: &str) -> Res<Value> {
     }))
 }
 
-/// Whether an uploaded item was clearly removed from Steam. When in doubt the answer is no, because
-/// uploading the same image twice is worse. This server is not part of the community site's limit.
-pub fn file_gone(id: &str) -> bool {
-    let ask = || -> Option<bool> {
+/// What Steam shows everybody about uploaded items: {id, public, gone, image, title}. This server is
+/// not part of the community site's limit, and one request answers for up to 100 items.
+pub fn details(ids: &[String]) -> Res<Vec<Value>> {
+    let mut out = Vec::new();
+    for ids in ids.chunks(100) {
+        let mut form = format!("itemcount={}", ids.len());
+        for (i, id) in ids.iter().enumerate() {
+            form += &format!("&publishedfileids%5B{i}%5D={}", encode(id));
+        }
         let mut res = agent()
             .post("https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/")
+            .config()
+            .timeout_global(Some(Duration::from_secs(30)))
+            .build()
             .header("Content-Type", "application/x-www-form-urlencoded")
-            .send(format!("itemcount=1&publishedfileids%5B0%5D={}", encode(id)))
-            .ok()?;
-        let v: Value = serde_json::from_slice(&res.body_mut().read_to_vec().ok()?).ok()?;
-        // 9: there is no such file.
-        Some(v["response"]["publishedfiledetails"][0]["result"] == 9)
-    };
-    ask().unwrap_or(false)
+            .send(form)
+            .map_err(|e| format!("Steam could not be reached. Check your connection. ({e})"))?;
+        let data = res.body_mut().read_to_vec().map_err(|e| e.to_string())?;
+        let v: Value = serde_json::from_slice(&data).map_err(|_| "Steam sent an unreadable answer.")?;
+        for d in v["response"]["publishedfiledetails"].as_array().into_iter().flatten() {
+            out.push(json!({
+                "id": d["publishedfileid"],
+                "public": d["result"] == 1 && d["visibility"].as_i64().unwrap_or(0) == 0,
+                "gone": d["result"] == 9,
+                "image": d["preview_url"].as_str().unwrap_or(""),
+                "title": d["title"].as_str().unwrap_or(""),
+            }));
+        }
+    }
+    Ok(out)
+}
+
+/// Whether an uploaded item was clearly removed from Steam. When in doubt the answer is no, because
+/// uploading the same image twice is worse.
+pub fn file_gone(id: &str) -> bool {
+    details(&[id.to_string()]).is_ok_and(|l| l.first().is_some_and(|d| d["gone"] == true))
 }
 
 /// Something fetched earlier: its data, its age in seconds, and whether newer data could not be had.

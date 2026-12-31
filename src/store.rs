@@ -30,9 +30,14 @@ pub fn sha1(data: &[u8]) -> String {
 
 /// Writes through a temporary file so a crash never leaves a half-written one.
 pub fn write_atomic(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
-    let tmp = path.with_extension("tmp");
+    // Its own name each time, so two writes at once cannot mix.
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("{n}.tmp"));
     fs::write(&tmp, data)?;
-    fs::rename(&tmp, path)
+    fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = fs::remove_file(&tmp);
+    })
 }
 
 #[derive(Clone, Serialize, Deserialize)]

@@ -66,7 +66,9 @@ function shownFrame(video) {
 
 /** Loads an image or video once and remembers its size and data. */
 const media = new Map();
+const asked = new Map(); // When each was last wanted.
 function loadMedia(url) {
+  asked.set(url, performance.now());
   if (!media.has(url)) {
     const job = (async () => {
       const res = await fetch(url);
@@ -96,6 +98,27 @@ function loadMedia(url) {
     job.catch(() => media.delete(url));
   }
   return media.get(url);
+}
+
+/** Lets go of files nothing shows any more. A few stay, for going back and forth between choices. */
+async function forgetMedia(used, spare = 4) {
+  for (const [url, job] of [...media].slice(0, -spare)) {
+    const m = await job.catch(() => null);
+    if (!m || used().includes(m) || media.get(url) !== job || performance.now() - asked.get(url) < 10000) continue;
+    media.delete(url);
+    asked.delete(url);
+    stopVideo(m.el);
+    URL.revokeObjectURL(m.src);
+  }
+}
+
+/** A video keeps playing, and keeps its memory, even after it was taken off the page. */
+function stopVideo(v) {
+  if (v?.localName !== 'video') return;
+  v.pause();
+  v.removeAttribute('src');
+  v.replaceChildren();
+  v.load();
 }
 
 async function frameCount(blob) {
@@ -191,6 +214,10 @@ class Scene {
 
   /** Shows a profile. `types` lists the showcases the account has. Returns them in order. */
   async load(html, types) {
+    this.token++; // A background still loading belongs to the old page.
+    stopVideo(this.video);
+    this.video = null;
+    this.live = [];
     const parsed = new DOMParser().parseFromString(html, 'text/html');
     parsed.querySelectorAll('script, iframe, object, embed, base, meta[http-equiv], noscript').forEach((e) => e.remove());
     for (const el of parsed.querySelectorAll('*'))
@@ -281,7 +308,10 @@ class Scene {
     const m = url ? await loadMedia(url) : null;
     if (token !== this.token) return; // A newer choice won.
     const d = this.doc;
-    d.querySelector('.profile_animated_background')?.remove();
+    if (!this.page) return;
+    const old = d.querySelector('.profile_animated_background');
+    stopVideo(old?.querySelector('video'));
+    old?.remove();
     for (const el of [d.body, this.page, d.querySelector('.profile_content')]) el?.classList.toggle('has_profile_background', !!m);
     this.page.style.backgroundImage = m && !m.video ? `url("${m.src}")` : '';
     this.page.style.backgroundRepeat = tiled ? 'repeat' : '';
@@ -300,6 +330,7 @@ class Scene {
 
   /** `colors` are a game profile's own, as [Steam's name or CSS variable, colour]. */
   setTheme(name, colors = []) {
+    if (!this.page) return;
     const body = this.doc.body;
     for (const key of this.colors || []) body.style.removeProperty(key);
     this.colors = [];
@@ -347,6 +378,7 @@ class Scene {
   /** null restores the live one, 'none' removes the frame. */
   setAvatar(frame, avatar) {
     this.avatar = avatar || null;
+    if (!this.page) return;
     const holder = this.doc.querySelector('.profile_header .playerAvatarAutoSizeInner');
     if (!holder) return;
     const f = frame === 'none' ? null : frame || this.liveFrame;
@@ -618,6 +650,7 @@ class Scene {
       const m = await job.catch(() => null);
       if (m?.video) used.has(m.el) ? m.el.play().catch(() => {}) : m.el.pause();
     }
+    if (!all) forgetMedia(() => [this.background, ...(this.list || []).map((sc) => sc.loaded)]);
   }
 
   /** Distance from a showcase's top to the bottom of the background. */

@@ -116,6 +116,12 @@ impl Job {
         Ok(())
     }
 
+    /// Throws the job away, with its frames on disk.
+    pub fn discard(self) {
+        drop(self.out);
+        let _ = std::fs::remove_file(&self.spool);
+    }
+
     pub fn finish(mut self, out_dir: &Path) -> Res<Done> {
         self.out.flush().map_err(|e| e.to_string())?;
         let result = self.encode(out_dir);

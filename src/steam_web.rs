@@ -399,8 +399,7 @@ impl Session {
             "Ashwing {}\nstep: {step}\nerror: {error}\n\n{page}\n",
             env!("CARGO_PKG_VERSION")
         );
-        let file = if error.is_empty() { "page.txt" } else { "report.txt" };
-        let _ = std::fs::write(store::sub("report").join(file), text);
+        let _ = std::fs::write(store::sub("report").join("report.txt"), text);
     }
 
     /// Opens Steam's showcase page unless it is still open.
@@ -417,13 +416,11 @@ impl Session {
         let params = json!({ "steamid": steamid, "info": info, "showcases": [], "dry": true });
         let js = include_str!("js/place.js").replacen("__PARAMS__", &params.to_string(), 1);
         let result = self.eval(&js, 60);
-        match &result {
-            // Kept even on success, so a later problem on this page can be understood.
-            Ok(_) => self.write_report("check", ""),
-            Err(e) if e != CANCELLED => self.write_report("check", e),
-            Err(_) => {}
-        }
-        result
+        result.inspect_err(|e| {
+            if e != CANCELLED {
+                self.write_report("check", e);
+            }
+        })
     }
 
     /// The "Test showcase access" button.
@@ -581,7 +578,7 @@ impl Session {
             match self.upload_artwork(f, b.visibility, b.long) {
                 Ok(id) => {
                     remember("artwork", &f.file, &id);
-                    done.push(f.file.clone());
+                    done.push(id);
                 }
                 Err(e) => {
                     if e != CANCELLED {
@@ -772,7 +769,9 @@ impl Session {
         if plan.items.as_object().is_some_and(|o| !o.is_empty()) || plan.theme.is_some() || !plan.modifier.is_null() {
             self.step("equip", "");
             // The page Steam's own editor makes these calls from.
-            self.goto("https://steamcommunity.com/my/edit/info")?;
+            if self.eval("return location.pathname.includes('/edit/')", 20)? != true {
+                self.goto("https://steamcommunity.com/my/edit/info")?;
+            }
             let params = json!({ "steamid": plan.steamid, "items": plan.items, "theme": plan.theme, "modifier": plan.modifier });
             let js = include_str!("js/equip.js").replacen("__PARAMS__", &params.to_string(), 1);
             let js = format!("{}\n{js}", include_str!("js/session.js"));
