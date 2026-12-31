@@ -48,6 +48,17 @@ async function copy(text) {
   toast(T('copied'));
 }
 
+/** Remembers who is signed in to Steam, on this computer only, and says so while nobody is. */
+function signedInAs(steamid) {
+  if ((settings.me || '') === steamid) return;
+  settings.me = steamid;
+  saveSettings();
+  drawSignIn();
+}
+function drawSignIn() {
+  $('#signin').hidden = !!settings.me;
+}
+
 function saveSettings() {
   api('settings', JSON.stringify(settings)).catch(fail);
 }
@@ -120,7 +131,6 @@ function drawWho() {
 /** Turns the anonymous mode on or off everywhere the profile's owner is shown. */
 function drawAnonymous() {
   document.body.classList.toggle('anon', settings.anonymous);
-  $('#anon').classList.toggle('on', settings.anonymous);
   drawWho();
   if (!profile) return;
   scene.setAnonymous(settings.anonymous, T('anon_name'));
@@ -1575,12 +1585,10 @@ window.onRust = (msg) => {
 function onMessage(msg) {
   switch (msg.ev) {
     case 'step':
+      if (msg.key === 'login') signedInAs(''); // Steam asks for it, so the last session has ended.
       return report(`${T('s_' + msg.key)}  ${msg.detail}`);
     case 'signed_in':
-      if (msg.steamid && settings.me !== msg.steamid) {
-        settings.me = msg.steamid; // Kept on this computer only.
-        saveSettings();
-      }
+      if (msg.steamid) signedInAs(msg.steamid);
       return busy ? undefined : toast(T('signed_in'));
     case 'verified': {
       if (!settling) return;
@@ -1596,10 +1604,7 @@ function onMessage(msg) {
       return loadProfile(msg.steamid, { fresh: true, must: 10, mini: equipped }).finally(() => { settling = false; });
     }
     case 'signed_out':
-      if (msg.ok) {
-        delete settings.me;
-        saveSettings();
-      }
+      if (msg.ok) signedInAs('');
       return toast(T(msg.ok ? 'signed_out' : 'sign_out_failed'), !msg.ok);
     case 'agreement':
       toast(T('agreement'), true);
@@ -1659,8 +1664,8 @@ $('#aw-refresh').onclick = () => {
 };
 $('#refresh').onclick = () => refreshProfile().catch(fail);
 $('#reset').onclick = () => resetDesign().catch(fail);
-$('#anon').onclick = () => {
-  settings.anonymous = !settings.anonymous;
+$('#set-anon').onchange = (e) => {
+  settings.anonymous = e.target.checked;
   saveSettings();
   drawAnonymous();
 };
@@ -1773,7 +1778,7 @@ $('#set-update').onchange = (e) => {
   settings.auto_update = e.target.checked;
   saveSettings();
 };
-$('#login').onclick = () => {
+$('#login').onclick = $('#signin-go').onclick = () => {
   if (!busy) steamJob(T('sign_in'), 'login', {}).then(() => toast(T('signed_in')), quiet);
 };
 $('#check-place').onclick = checkAccess;
@@ -1791,6 +1796,8 @@ $('#repo').onclick = () => send('open', { url: boot.repo });
   $('#set-lang').value = settings.lang;
   $('#set-fps').value = settings.rate;
   $('#set-update').checked = settings.auto_update;
+  $('#set-anon').checked = settings.anonymous;
+  drawSignIn();
   drawStatic();
   drawAnonymous();
   layout();

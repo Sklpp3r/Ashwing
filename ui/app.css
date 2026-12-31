@@ -201,7 +201,8 @@ header { display: flex; align-items: center; gap: 8px; padding: 9px; background:
 @container (max-width: 640px) { #marks button { padding: 0 9px; } }
 /* Nothing of the app should be in a picture of the full preview. */
 body.full { padding: 0; gap: 0; }
-body.full #rail, body.full #side, body.full header { display: none; }
+body.full #rail, body.full #side, body.full header, body.full #signin { display: none; }
+#signin { margin: 0; padding: 0 12px 2px; text-align: center; color: #ff5c5c; }
 body.full #stage { border-radius: 0; }
 body.full #marks { opacity: 0; transition: opacity .15s; }
 body.full #marks:hover, body.full #marks:has(:focus-visible) { opacity: 1; }

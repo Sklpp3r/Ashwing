@@ -100,6 +100,8 @@
     <label><span data-t="language"></span><select id="set-lang"><option value="en">English</option><option value="tr">Türkçe</option></select></label>
     <label><span data-t="fps"></span><select id="set-fps"><option value="0" data-t="fps_auto"></option><option>10</option><option>12</option><option>16</option><option>20</option><option>25</option><option>33</option><option>50</option><option value="100" data-t="fps_max"></option></select></label>
     <label class="check"><input type="checkbox" id="set-update"><span data-t="auto_update"></span></label>
+    <label class="check"><input type="checkbox" id="set-anon"><span data-t="anon"></span></label>
+    <p class="hint" data-t="anon_tip"></p>
     <h2 data-t="steam_session"></h2>
     <p class="hint" data-t="session_hint"></p>
     <div class="row"><button id="login" class="ghost" data-t="sign_in"></button><button id="logout" class="ghost" data-t="sign_out"></button></div>
@@ -125,9 +127,10 @@
   <div id="stage">
     <iframe id="frame" title="Profile preview"></iframe>
     <div id="empty"><b data-t="empty_title"></b><p data-t="empty_text"></p></div>
-    <div id="marks"><div class="seg" id="zoom"><button data-zoom="fit" data-t="fit"></button><button data-zoom="1">100%</button></div><button id="anon" data-t="anon" data-tip="anon_tip"></button><button id="sizes" data-t="sizes_show"></button><button id="full" data-t="full_preview"></button></div>
+    <div id="marks"><div class="seg" id="zoom"><button data-zoom="fit" data-t="fit"></button><button data-zoom="1">100%</button></div><button id="sizes" data-t="sizes_show"></button><button id="full" data-t="full_preview"></button></div>
     <button id="unfull" data-t="exit_full" hidden></button>
   </div>
+  <p id="signin" hidden><span data-t="signin_note"></span> <a id="signin-go" data-t="sign_in"></a></p>
 </main>
 
 <dialog id="modal"></dialog>

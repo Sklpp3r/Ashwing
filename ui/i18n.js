@@ -188,6 +188,7 @@ const STRINGS = {
   auto_update: ['Update automatically', 'Otomatik güncelle'],
   steam_session: ['Steam sign-in', 'Steam oturumu'],
   session_hint: ['Only needed to upload artwork and save your profile. You sign in on Steam\'s own page and the session stays on this computer. The app never sees your password.', "Yalnızca artwork yüklemek ve profili kaydetmek için gerekir. Steam'in kendi sayfasında giriş yaparsın, oturum bu bilgisayarda kalır. Uygulama şifreni görmez."],
+  signin_note: ['Until you sign in to Steam, "Apply to Steam" and some other features will not work.', "Steam ile giriş yapılmadığı sürece \"Steam'e uygula\" ve bazı özellikler çalışmaz."],
   sign_in: ['Sign in', 'Giriş yap'],
   sign_out: ['Sign out', 'Çıkış yap'],
   signed_in: ['Signed in to Steam', "Steam'e giriş yapıldı"],
