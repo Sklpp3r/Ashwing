@@ -12,30 +12,6 @@ const missing = [];
 const failed = [];
 const expected = {};
 
-// Of a game profile only the theme is wanted. If turning it on swaps other items, they are put back.
-const setModifier = (item, on) =>
-  post('ActivateProfileModifierItem', { appid: item.appid, communityitemid: item.communityitemid, activate: on ? 'true' : 'false' }, 'IQuestService');
-if (P.modifier) {
-  const item = (owned.profile_modifiers || []).find((o) => String(o.communityitemid) === P.modifier.id
-    || (Number(o.appid) === P.modifier.appid && Number(o.item_type) === P.modifier.type));
-  try {
-    if (!item) missing.push('modifier');
-    else {
-      const look = () => get('GetProfileItemsEquipped', { steamid: P.steamid, language: 'english' });
-      const before = await look();
-      await setModifier(item, true);
-      const after = await look();
-      for (const [kind, [, method, key]] of Object.entries(KINDS)) {
-        const [was, is] = [before, after].map((x) => String(x[key]?.communityitemid || '0'));
-        if (was !== is && !P.items[kind]) await post(method, { communityitemid: was });
-      }
-      expected.modifier = ['profile_modifier', String(item.communityitemid)];
-    }
-  } catch (e) {
-    failed.push(`theme: ${e.message}`);
-  }
-}
-
 for (const [kind, want] of Object.entries(P.items)) {
   const [list, method, equippedKey] = KINDS[kind];
   if (want === 'none') {
@@ -61,18 +37,6 @@ for (const [kind, want] of Object.entries(P.items)) {
     expected[kind] = [equippedKey, String(item.communityitemid)];
   } catch (e) {
     failed.push(`${kind}: ${e.message}`);
-  }
-}
-
-if (P.theme !== null) {
-  try {
-    // A game profile hides the theme, so it has to go first.
-    const { profile_modifier: active } = await get('GetProfileItemsEquipped', { steamid: P.steamid, language: 'english' });
-    if (active?.communityitemid) await setModifier(active, false);
-    await post('SetProfileTheme', { theme_id: P.theme });
-    done.push('theme');
-  } catch (e) {
-    failed.push(`theme: ${e.message}`);
   }
 }
 

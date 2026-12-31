@@ -40,10 +40,6 @@ pub struct Session {
 pub struct Plan {
     steamid: String,
     items: Value,
-    theme: Option<String>,
-    /// A game profile the account owns, used instead of a theme.
-    #[serde(default)]
-    modifier: Value,
     /// The user's own profile picture, a file in the media folder.
     picture: Option<String>,
     showcases: Vec<Showcase>,
@@ -153,7 +149,7 @@ pub fn forget(id: &str) {
     store::edit_uploads(|l| l.retain(|u| u.id != id));
 }
 
-/// Set while the Steam window has a page open for a job that has not started yet.
+/// Set while the Steam window has a usable Steam page open, or on its way, that the next job can start from.
 pub static WARM: AtomicBool = AtomicBool::new(false);
 /// Shows who is signed in. Not the profile itself, because Steam limits how often that is opened.
 pub const ACCOUNT_PAGE: &str = "https://steamcommunity.com/my/images/";
@@ -539,13 +535,6 @@ impl Session {
         Ok(())
     }
 
-    /// The themes and game profiles the account can use.
-    pub fn themes(&self, steamid: &str) -> Res<Value> {
-        self.sign_in_as(steamid)?;
-        self.step("themes", "");
-        self.eval(&format!("{}\n{}", include_str!("js/session.js"), include_str!("js/themes.js")), 60)
-    }
-
     fn run_manage(&self, params: Value) -> Res<Value> {
         let js = include_str!("js/manage.js").replacen("__PARAMS__", &params.to_string(), 1);
         self.eval(&format!("{}\n{js}", include_str!("../ui/wall.js")), 180)
@@ -866,13 +855,13 @@ impl Session {
                 }
             };
         }
-        if plan.items.as_object().is_some_and(|o| !o.is_empty()) || plan.theme.is_some() || !plan.modifier.is_null() {
+        if plan.items.as_object().is_some_and(|o| !o.is_empty()) {
             self.step("equip", "");
             // The page Steam's own editor makes these calls from.
             if self.eval("return location.pathname.includes('/edit/')", 20)? != true {
                 self.goto("https://steamcommunity.com/my/edit/info")?;
             }
-            let params = json!({ "steamid": plan.steamid, "items": plan.items, "theme": plan.theme, "modifier": plan.modifier });
+            let params = json!({ "steamid": plan.steamid, "items": plan.items });
             let js = include_str!("js/equip.js").replacen("__PARAMS__", &params.to_string(), 1);
             let js = format!("{}\n{js}", include_str!("js/session.js"));
             report["equip"] = match self.eval(&js, 60) {

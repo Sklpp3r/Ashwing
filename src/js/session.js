@@ -1,4 +1,4 @@
-// Runs on steamcommunity.com while signed in, before equip.js or themes.js. Finds the access token of
+// Runs on steamcommunity.com while signed in, before equip.js or shop.js. Finds the access token of
 // Steam's own page and reads what the account owns. The token never leaves this page.
 const API = 'https://api.steampowered.com/';
 

@@ -45,7 +45,6 @@ function alignShowcases(all, shown) {
 }
 
 /** A plain head and shoulders, shown instead of the user's picture. */
-const NOBODY = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><path fill="#2b3137" d="M0 0h64v64H0z"/><g fill="#8f9ba2"><circle cx="32" cy="25" r="11"/><path d="M10 60c1-14 10-20 22-20s21 6 22 20z"/></g></svg>').replace(/'/g, '%27')}`;
 
 const isVideo = (url) => /\.(webm|mp4)$/i.test(url);
 const escapeHtml = (s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -191,14 +190,6 @@ function bbcode(text) {
 }
 
 /** Steam's names for a game profile's colours, and the CSS variables its page uses them for. */
-const PROFILE_COLORS = {
-  backgroundgradient_left: ['--gradient-left', '--gradient-background-left'],
-  backgroundgradient_right: ['--gradient-right', '--gradient-background-right'],
-  backgroundgradient_center: ['--gradient-background'],
-  showcasegradient_left: ['--gradient-showcase-header-left'],
-  showcasegradient_right: ['--color-showcase-header'],
-};
-
 class Scene {
   constructor(frame) {
     this.frame = frame;
@@ -240,9 +231,6 @@ class Scene {
        .rs-save svg{display:block;width:100%;height:100%;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
        [data-rs]:hover .rs-save{opacity:.6}
        [data-rs] .rs-save:hover,.rs-save:focus-visible{opacity:1;color:#2fd0e0}
-       .rs-anon :is(.header_real_name,.header_location,.profile_friend_links,.profile_group_links,.profile_comment_area,.profile_in_game_name,.profile_ban_status),
-       .rs-anon .profile_leftcol>.profile_customization,
-       .rs-anon .profile_customization_area>.profile_customization:not([data-rs]):not(.myart):not(:has(.workshop_showcase_multiitem)){display:none!important}
        #rs-sizes{position:absolute;left:0;top:0;width:0;height:0;z-index:99999;pointer-events:none;font:600 calc(12px*var(--k,1))/1.3 "Segoe UI",sans-serif;color:#2fd0e0}
        #rs-sizes>*{position:absolute;box-sizing:border-box}
        #rs-sizes>div{box-shadow:inset 0 0 0 calc(1px*var(--k,1)) #2fd0e0;text-align:center}
@@ -283,12 +271,10 @@ class Scene {
     this.artworks = count('images');
     this.workshop = count('myworkshopfiles');
     this.liveBackground = source?.src || style?.[1] || null;
-    this.liveTheme = [...d.body.classList].find((c) => c.endsWith('Theme')) || 'DefaultTheme';
     this.liveFrame = d.querySelector('.playerAvatar .profile_avatar_frame img')?.src || null;
     this.liveAvatar = d.querySelector('.playerAvatarAutoSizeInner > picture img, .playerAvatarAutoSizeInner > img');
     this.liveAvatar = this.liveAvatar?.getAttribute('srcset') || this.liveAvatar?.src || null;
     this.liveName = d.querySelector('.actual_persona_name')?.textContent || '';
-    this.liveSummary = d.querySelector('.profile_summary')?.innerHTML || '';
     for (const v of d.querySelectorAll('video')) {
       v.muted = true;
       v.play().catch(() => {});
@@ -333,51 +319,8 @@ class Scene {
     this.background = m;
   }
 
-  /** `colors` are a game profile's own, as [Steam's name or CSS variable, colour]. */
-  setTheme(name, colors = []) {
-    if (!this.page) return;
-    const body = this.doc.body;
-    for (const key of this.colors || []) body.style.removeProperty(key);
-    this.colors = [];
-    for (const [key, value] of colors)
-      for (const name of key.startsWith('--') ? [key] : PROFILE_COLORS[key] || []) {
-        body.style.setProperty(name, value);
-        this.colors.push(name);
-      }
-    for (const c of [...body.classList]) if (c.endsWith('Theme')) body.classList.remove(c);
-    body.classList.add(name || this.liveTheme);
-  }
-
-  /** Hides whose profile this is. `name` is shown instead. Follow with setAvatar, setTexts and render. */
-  setAnonymous(on, name) {
-    this.alias = on ? name : null;
-    const d = this.doc;
-    if (!this.page) return;
-    d.documentElement.classList.toggle('rs-anon', on);
-    // The browser shows a link's address, which holds the profile name, while the mouse is on it.
-    for (const a of d.querySelectorAll('a[href], a[data-rs-href]')) {
-      a.dataset.rsHref ??= a.getAttribute('href');
-      a.setAttribute('href', on ? '#' : a.dataset.rsHref);
-    }
-    // Workshop showcases that are on the profile already carry the name and picture too.
-    for (const el of this.existing.filter(Boolean)) {
-      for (const e of el.querySelectorAll('.myworkshop_playerName')) {
-        e.dataset.rsText ??= e.textContent;
-        e.textContent = on ? `${name}'s Workshop` : e.dataset.rsText;
-      }
-      for (const box of el.querySelectorAll('.myworkshop_showcase_header .playerAvatar')) {
-        box.rsHtml ??= box.innerHTML;
-        box.innerHTML = on ? `<img src="${NOBODY}">` : box.rsHtml;
-      }
-    }
-  }
-
-  get shownName() {
-    return this.alias ?? this.liveName;
-  }
-
   get shownAvatar() {
-    return this.avatar || (this.alias != null ? NOBODY : this.liveAvatar);
+    return this.avatar || this.liveAvatar;
   }
 
   /** null restores the live one, 'none' removes the frame. */
@@ -391,12 +334,6 @@ class Scene {
     holder.innerHTML =
       (f ? `<div class="profile_avatar_frame"><img src="${escapeHtml(f)}"></div>` : '') +
       (a ? `<img src="${escapeHtml(a.split(' ')[0])}">` : '');
-  }
-
-  setTexts(name, summary) {
-    const n = this.doc.querySelector('.actual_persona_name');
-    if (n) n.textContent = name || this.shownName;
-    for (const el of this.doc.querySelectorAll('.profile_summary')) el.innerHTML = summary ? bbcode(summary) : this.alias != null ? '' : this.liveSummary;
   }
 
   // ---- Showcases ----
@@ -514,7 +451,7 @@ class Scene {
       const avatar = this.shownAvatar ? `<img src="${escapeHtml(this.shownAvatar.split(' ')[0])}">` : '';
       el.innerHTML = `<div class="profile_customization_header">Workshop Showcase</div>
         <div class="myworkshop_showcase_header"><div class="playerAvatar offline">${avatar}</div>
-        <a class="myworkshop_playerName">${escapeHtml(this.shownName)}'s Workshop</a></div>
+        <a class="myworkshop_playerName">${escapeHtml(this.liveName)}'s Workshop</a></div>
         <div class="profile_customization_block"><div class="myworkshop_showcase">${tile.repeat(outs(sc).length)}<div style="clear:both"></div></div></div>`;
     } else {
       const single = sc.kind === 'featured';

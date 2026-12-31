@@ -5,7 +5,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="assets/tour.png">
-    <img src="assets/tour.webp" alt="A tour of Ashwing's seven tabs: background, showcases, my artwork, avatar, theme and text, tools, settings">
+    <img src="assets/tour.webp" alt="A tour of Ashwing">
   </picture>
 </p>
 
@@ -16,7 +16,6 @@
 - Artwork, Featured Artwork and Workshop showcases that line up with your background, at any length
 - Uploads everything and places it on your profile, or saves the finished files
 - Upload, hide or delete many artworks at once
-- Anonymous mode for screenshots and videos
 
 ## Download
 

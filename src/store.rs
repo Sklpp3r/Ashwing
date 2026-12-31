@@ -50,8 +50,6 @@ pub struct Settings {
     pub visibility: i32,
     /// GIF frames per second. 0 = as many as fit. (Called "fps" before 0.1.2, with 12 as default.)
     pub rate: u32,
-    /// Hides who the profile belongs to, for screenshots and videos.
-    pub anonymous: bool,
     /// SteamID last signed in to from this app. Never leaves this computer.
     pub me: String,
 }
@@ -64,7 +62,6 @@ impl Default for Settings {
             last_profile: String::new(),
             visibility: 0,
             rate: 0,
-            anonymous: false,
             me: String::new(),
         }
     }

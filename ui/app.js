@@ -28,7 +28,7 @@ let busy = false;
 let aborted = false;
 
 function blank() {
-  return { steamid: '', background: null, frame: null, avatar: null, mini: null, theme: null, modifier: null, name: '', summary: '', showcases: [], applied: null };
+  return { steamid: '', background: null, frame: null, avatar: null, mini: null, showcases: [], applied: null };
 }
 
 function toast(text, bad = false, action = null) {
@@ -63,8 +63,19 @@ function saveSettings() {
   api('settings', JSON.stringify(settings)).catch(fail);
 }
 
+let warmAt = -Infinity;
+/** Opens Steam unseen as soon as there is something to apply, so that Apply finds it ready. */
+function warmUp() {
+  if (busy || !profile || settings.me !== profile.steamid || performance.now() - warmAt < 270000) return;
+  const c = changes();
+  if (!c.place && !c.picture && !Object.keys(c.items).length) return;
+  warmAt = performance.now();
+  send('warm');
+}
+
 let saveTimer;
 function saveDesign() {
+  warmUp();
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
     const plain = { ...design, showcases: design.showcases.map(({ slots, loaded, pieces, ...rest }) => rest) };
@@ -123,20 +134,9 @@ function setFull(on) {
 
 function drawWho() {
   const p = profile;
-  $('#who').textContent = !p ? '' : [settings.anonymous ? T('anon_name') : p.name,
+  $('#who').textContent = !p ? '' : [p.name,
     p.age > 90 ? `${T('kept')} ${ago(p.age)}` : ''].filter(Boolean).join('  ·  ');
-  $('#who').title = p && !settings.anonymous ? p.steamid : '';
-}
-
-/** Turns the anonymous mode on or off everywhere the profile's owner is shown. */
-function drawAnonymous() {
-  document.body.classList.toggle('anon', settings.anonymous);
-  drawWho();
-  if (!profile) return;
-  scene.setAnonymous(settings.anonymous, T('anon_name'));
-  applyAvatar();
-  scene.setTexts(design.name, design.summary);
-  redraw();
+  $('#who').title = p ? p.steamid : '';
 }
 
 const ago = (s) => {
@@ -262,13 +262,7 @@ async function resetDesign() {
 
 async function refreshAll() {
   if (!profile) return;
-  applyTheme();
-  scene.setAnonymous(settings.anonymous, T('anon_name'));
   applyAvatar();
-  scene.setTexts(design.name, design.summary);
-  $('#tx-name').value = design.name;
-  $('#tx-summary').value = design.summary;
-  drawThemes();
   drawPicked();
   await applyBackground();
   await Promise.all(design.showcases.filter((s) => s.media).map(async (s) => {
@@ -432,17 +426,6 @@ const backgrounds = new Browser($('#bg-grid'), $('#bg-search'), (item) => {
   applyBackground();
 }, (item) => design.background?.defid === item.defid);
 
-const sameItem = (a, b) => !!a && !!b && a.appid === b.appid && a.type === b.type;
-/** Uses the theme of a game profile the account owns. A second click takes it back. */
-function chooseGame(m) {
-  design.modifier = sameItem(design.modifier, m) ? null
-    : { id: m.id, appid: m.appid, type: m.type, name: m.name, colors: m.colors };
-  design.theme = null;
-  applyTheme();
-  saveDesign();
-  drawThemes();
-}
-
 const AVATAR_KINDS = { frame: 14, avatar: 15, mini: 13 };
 let avatarKind = 'frame';
 const avatars = new Browser($('#av-grid'), $('#av-search'), (item) => {
@@ -484,81 +467,15 @@ function drawMini() {
   const live = mini.profile_background || {};
   const url = design.mini?.url || live['video/webm'] || live['video/mp4'];
   const frame = design.frame === 'none' ? null : design.frame?.url || mini.avatar_frame;
-  const avatar = design.avatar?.url || (settings.anonymous ? NOBODY : mini.avatar_url || profile.avatar);
-  // Kept while it stays the same: this runs on every letter typed into the name.
-  if (miniBack?.url !== url) {
+  const avatar = design.avatar?.url || mini.avatar_url || profile.avatar;
+  // Kept while it stays the same. Accounts without an animated mini profile have no address here.
+  if (!miniBack || miniBack.url !== url) {
     stopVideo(miniBack?.el);
     miniBack = { url, el: !url ? null : isVideo(url) ? h('video', { src: url, muted: true, loop: true, autoplay: true }) : h('img', { src: url, alt: '' }) };
   }
   const back = miniBack.el;
   box.replaceChildren(h('div', { class: 'mini' }, back,
-    h('div', {}, h('figure', {}, h('img', { src: avatar, alt: '' }), frame ? h('img', { src: frame, alt: '' }) : null), design.name || (settings.anonymous ? T('anon_name') : profile.name))));
-}
-
-// ---- Themes and text ----
-
-const THEMES = {
-  Default: '#1b2838,#2a475e', Summer: '#5b3a1e,#c98a2b', Midnight: '#0d1b4c,#2f56c0',
-  Steel: '#3a4650,#7d8d99', Cosmic: '#3b1550,#a04bb8', DarkMode: '#101214,#2b2e33',
-};
-/** What Steam said this account can use, kept for the next start. */
-function ownedThemes() {
-  try {
-    return JSON.parse(localStorage.getItem(`themes ${profile?.steamid}`)) || { themes: [], modifiers: [] };
-  } catch {
-    return { themes: [], modifiers: [] };
-  }
-}
-async function loadThemes() {
-  if (busy) return;
-  if (!profile) return toast(T('no_profile'), true);
-  const { steamid } = profile;
-  const list = await steamJob(T('themes_owned'), 'themes', { steamid });
-  try {
-    localStorage.setItem(`themes ${steamid}`, JSON.stringify(list));
-  } catch {}
-  drawThemes();
-  if (!list.modifiers.length && list.themes.every((t) => !t.id || THEMES[t.id])) toast(T('themes_none'));
-}
-/** Steam gives these as "items/<app>/<file>" or just the file. */
-const ownedUrl = (m, file) => (!file ? '' : /^https:/.test(file) ? file : CDN + (/(\d+\/[^/]+)$/.exec(file)?.[1] || `${m.appid}/${file}`));
-
-function applyTheme() {
-  if (design.modifier) scene.setTheme('GameProfileTheme', design.modifier.colors);
-  else scene.setTheme(design.theme && design.theme + 'Theme');
-}
-
-function drawThemes() {
-  const owned = ownedThemes();
-  const themes = { ...THEMES };
-  const titles = { DarkMode: 'Dark' };
-  for (const { id, title } of owned.themes) {
-    if (!id || themes[id]) continue;
-    themes[id] = '#26313a,#4b5f6d';
-    titles[id] = title && !title.startsWith('#') ? title : id;
-  }
-  const choose = (theme, modifier) => {
-    design.theme = theme;
-    design.modifier = modifier;
-    applyTheme();
-    saveDesign();
-    drawThemes();
-  };
-  const mine = owned.modifiers.map((m) => {
-    const on = sameItem(design.modifier, m);
-    const swatch = h('i');
-    swatch.style.backgroundImage = `url("${ownedUrl(m, m.image)}")`;
-    return h('button', { class: on ? 'on' : '', title: m.name, onclick: () => chooseGame(m) },
-    swatch, h('span', {}, m.name));
-  });
-  $('#themes').replaceChildren(...Object.entries(themes).map(([name, colors]) => {
-    const on = !design.modifier && (design.theme ? design.theme === name : scene.liveTheme === name + 'Theme');
-    const swatch = h('i');
-    swatch.style.background = `linear-gradient(120deg,${colors})`;
-    return h('button', { class: on ? 'on' : '', onclick: () => {
-      choose(scene.liveTheme === name + 'Theme' ? null : name, null);
-    } }, swatch, h('span', {}, titles[name] || name));
-  }), ...mine);
+    h('div', {}, h('figure', {}, h('img', { src: avatar, alt: '' }), frame ? h('img', { src: frame, alt: '' }) : null), profile.name)));
 }
 
 // ---- Showcases ----
@@ -1346,10 +1263,10 @@ function changes() {
   const added = fresh();
   const removed = existing.filter((e) => !order.includes(e.index));
   const moved = order.some((v, i) => i && v < order[i - 1]);
-  return { items, picture, theme: design.theme, modifier: design.modifier && { id: design.modifier.id || '', appid: design.modifier.appid, type: design.modifier.type }, added, removed, moved, place: !!(added.length || removed.length || moved) };
+  return { items, picture, added, removed, moved, place: !!(added.length || removed.length || moved) };
 }
 
-const kindName = (kind) => T({ background: 'tab_background', frame: 'k_frame', avatar: 'k_avatar', mini: 'k_mini', theme: 'theme', modifier: 'theme' }[kind]);
+const kindName = (kind) => T({ background: 'tab_background', frame: 'k_frame', avatar: 'k_avatar', mini: 'k_mini' }[kind]);
 
 /** Level of the account's Workshop showcase: five pieces for each. 0 when it has none on the profile, so nothing is known. */
 const workshopLevel = () => Math.max(0, ...(profile?.showcases?.current || []).filter((c) => c.type === KINDS.workshop.steam).map((c) => c.level || 0));
@@ -1400,7 +1317,7 @@ function askApply() {
     return loadProfile(profile.steamid, { fresh: true, must: 10, quietly: true });
   }
   const c = changes();
-  const equip = [...(c.picture ? [`${T('own_picture')}: ${design.avatar.name}`] : []), ...Object.keys(c.items).filter((k) => c.items[k] !== 'none').map((k) => `${kindName(k)}: ${design[k].name}`), ...(c.theme || c.modifier ? [`${T('theme')}: ${design.modifier?.name || c.theme}`] : [])];
+  const equip = [...(c.picture ? [`${T('own_picture')}: ${design.avatar.name}`] : []), ...Object.keys(c.items).filter((k) => c.items[k] !== 'none').map((k) => `${kindName(k)}: ${design[k].name}`)];
   if (!equip.length && !c.place) return toast(T('ap_same'));
   if (c.added.length) {
     const problem = roomProblem();
@@ -1472,8 +1389,6 @@ async function runApply(c, certified) {
         steamid: profile.steamid,
         items: c.items,
         picture: c.picture,
-        theme: c.theme === 'Default' ? '' : c.theme,
-        modifier: c.modifier,
         placeShowcases: c.place,
         visibility: settings.visibility,
         certified,
@@ -1639,8 +1554,6 @@ function drawStatic() {
     h('button', { onclick: () => addShowcase(k) }, '+ ' + T(k), h('small', {}, T('sub_' + k)))));
   $('#about').textContent = `Ashwing ${boot.version} · Sklpp3r`;
   if (profile) {
-    drawAnonymous();
-    drawThemes();
     drawPicked();
     drawList();
     if (library.items) library.draw();
@@ -1667,11 +1580,6 @@ $('#aw-refresh').onclick = () => {
 };
 $('#refresh').onclick = () => refreshProfile().catch(fail);
 $('#reset').onclick = () => resetDesign().catch(fail);
-$('#set-anon').onchange = (e) => {
-  settings.anonymous = e.target.checked;
-  saveSettings();
-  drawAnonymous();
-};
 $('#sc-sizes').onclick = () => {
   for (const sc of design.showcases) if (sc.kind !== 'existing' && sc.kind !== 'infobox') resetSize(sc);
   changed(true);
@@ -1715,7 +1623,6 @@ $('#bg-reset').onclick = () => {
   backgrounds.mark();
   applyBackground();
 };
-$('#th-owned').onclick = () => loadThemes().catch(quiet);
 $('#av-file').onclick = async () => {
   if (!profile) return toast(T('no_profile'), true);
   const file = await pickFile('.png,.jpg,.jpeg,.gif,.webp');
@@ -1743,17 +1650,6 @@ $('#av-reset').onclick = () => {
   avatars.mark();
   applyAvatar();
 };
-for (const [id, key] of [['#tx-name', 'name'], ['#tx-summary', 'summary']])
-  $(id).oninput = (e) => {
-    design[key] = e.target.value;
-    saveDesign();
-    if (!profile) return;
-    scene.setTexts(design.name, design.summary);
-    redraw(); // The header may have changed height, which moves every crop.
-    drawMini();
-  };
-$('#tx-copy').onclick = () => copy($('#tx-summary').value);
-
 $('#hex-file').onclick = async () => {
   const file = await pickFile('.png,.jpg,.jpeg,.gif');
   if (!file) return;
@@ -1807,14 +1703,14 @@ $('#repo').onclick = () => send('open', { url: boot.repo });
   if (!settings.lang) settings.lang = navigator.language.startsWith('tr') ? 'tr' : 'en';
   LANG = settings.lang === 'tr' ? 1 : 0;
   if (boot.design?.showcases) design = { ...blank(), ...boot.design };
-  if (!design.modifier?.id) design.modifier = null; // Only owned game profiles can be used.
+  // Parts of the app that no longer exist must not change the profile unseen.
+  for (const gone of ['theme', 'modifier', 'name', 'summary']) delete design[gone];
   $('#set-lang').value = settings.lang;
   $('#set-fps').value = settings.rate;
   $('#set-update').checked = settings.auto_update;
-  $('#set-anon').checked = settings.anonymous;
   drawSignIn();
   drawStatic();
-  drawAnonymous();
+  drawWho();
   layout();
   showTab('background');
   if (settings.last_profile) {

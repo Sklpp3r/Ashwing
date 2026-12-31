@@ -12,7 +12,6 @@
   <button data-tab="showcases" data-tip="tab_showcases"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="12" height="18" rx="1.5"/><rect x="17.5" y="3" width="3.5" height="10" rx="1"/><rect x="17.5" y="15.5" width="3.5" height="5.5" rx="1"/></svg></button>
   <button data-tab="artworks" data-tip="tab_artworks"><svg viewBox="0 0 24 24"><rect x="3" y="7" width="14" height="14" rx="2"/><path d="M7 3h12a2 2 0 0 1 2 2v12M3 17l4-4 5 5"/></svg></button>
   <button data-tab="avatar" data-tip="tab_avatar"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="12" cy="10" r="3"/><path d="M6.5 18c1-3 3-4 5.5-4s4.5 1 5.5 4"/></svg></button>
-  <button data-tab="look" data-tip="tab_look"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18c1.5 0 2-1 1.5-2s0-2.5 1.5-2.5h2.5A3.5 3.5 0 0 0 21 13c0-5.5-4-10-9-10z"/><circle cx="8" cy="10" r="1"/><circle cx="12" cy="7.5" r="1"/><circle cx="16" cy="10" r="1"/></svg></button>
   <button data-tab="tools" data-tip="tab_tools"><svg viewBox="0 0 24 24"><path d="m8 7-5 5 5 5M16 7l5 5-5 5M13.5 5l-3 14"/></svg></button>
   <span class="grow"></span>
   <button data-tab="settings" data-tip="tab_settings"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg></button>
@@ -67,18 +66,6 @@
     <div class="picked" id="av-picked" hidden></div>
   </section>
 
-  <section data-panel="look">
-    <h1 data-t="tab_look"></h1>
-    <h2 data-t="theme"></h2>
-    <div class="themes" id="themes"></div>
-    <button id="th-owned" class="do-load" data-t="themes_owned" data-tip="themes_owned_tip"></button>
-    <h2 data-t="texts"></h2>
-    <p class="hint" data-t="texts_hint"></p>
-    <label><span data-t="profile_name"></span><input id="tx-name" maxlength="32"></label>
-    <label><span data-t="summary"></span><textarea id="tx-summary" rows="6"></textarea></label>
-    <button id="tx-copy" class="do-save" data-t="copy_summary"></button>
-  </section>
-
   <section data-panel="tools">
     <h1 data-t="tab_tools"></h1>
     <h2 data-t="invisible"></h2>
@@ -100,20 +87,9 @@
     <label><span data-t="language"></span><select id="set-lang"><option value="en">English</option><option value="tr">Türkçe</option></select></label>
     <label><span data-t="fps"></span><select id="set-fps"><option value="0" data-t="fps_auto"></option><option>10</option><option>12</option><option>16</option><option>20</option><option>25</option><option>33</option><option>50</option><option value="100" data-t="fps_max"></option></select></label>
     <label class="check"><input type="checkbox" id="set-update"><span data-t="auto_update"></span></label>
-    <label class="check"><input type="checkbox" id="set-anon"><span data-t="anon"></span></label>
-    <p class="hint" data-t="anon_tip"></p>
     <h2 data-t="steam_session"></h2>
     <p class="hint" data-t="session_hint"></p>
     <div class="row"><button id="login" class="accent-line" data-t="sign_in"></button><button id="logout" class="do-undo" data-t="sign_out"></button></div>
-    <h2 data-t="colours"></h2>
-    <ul class="legend">
-      <li><i class="accent"></i><span data-t="c_apply"></span></li>
-      <li><i class="do-add"></i><span data-t="c_add"></span></li>
-      <li><i class="do-load"></i><span data-t="c_load"></span></li>
-      <li><i class="do-save"></i><span data-t="c_save"></span></li>
-      <li><i class="do-undo"></i><span data-t="c_undo"></span></li>
-      <li><i class="danger"></i><span data-t="c_remove"></span></li>
-    </ul>
     <h2 data-t="about"></h2>
     <p class="hint" id="about"></p>
     <div class="row"><button id="check-update" class="do-load" data-t="check_update"></button><button id="repo" class="do-load">GitHub</button></div>

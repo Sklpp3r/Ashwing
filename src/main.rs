@@ -293,24 +293,29 @@ fn main() {
                             }
                         }
                     }
-                    // Opens Steam unseen while the user reads the "Apply" dialog.
+                    // Opens Steam unseen, before the user gets to "Apply".
                     "warm" => {
                         let idle = listener.lock().map(|l| l.is_none()).unwrap_or(false);
                         if idle {
-                            uses += 1;
                             if steam.is_none() {
                                 steam = SteamWindow::new(target, listener.clone());
                             }
                             if let Some(s) = &steam {
                                 let wall = msg["page"] == "wall";
-                                let _ = s.view.load_url(if wall { steam_web::WALL_PAGE } else { steam_web::SHOWCASE_PAGE });
+                                // Any page of the account will do for a list. Only showcases need their own.
+                                let ready = steam_web::WARM.load(Ordering::Relaxed)
+                                    && (wall || s.view.url().is_ok_and(|u| u.contains("/edit/showcases")));
+                                if !ready {
+                                    let _ = s.view.load_url(if wall { steam_web::WALL_PAGE } else { steam_web::SHOWCASE_PAGE });
+                                }
                                 steam_web::WARM.store(true, Ordering::Relaxed);
                             }
+                            linger(&steam, &mut uses, &proxy); // Closed again if nothing follows.
                         }
                     }
                     "cool" => {
                         if listener.lock().map(|l| l.is_none()).unwrap_or(false) {
-                            rest(&steam, &mut uses, &proxy);
+                            linger(&steam, &mut uses, &proxy);
                         }
                     }
                     // Signs in and checks the profile. "apply" follows once the files are ready.
@@ -342,10 +347,6 @@ fn main() {
                             let _ = proxy.send_event(Ev::ui(json!({ "ev": "done", "ok": false, "error": e.to_string() })));
                         }
                     },
-                    "themes" => {
-                        let steamid = arg("steamid");
-                        start_job(&proxy, &listener, &cancel, move |s| s.themes(&steamid))
-                    }
                     "report" => open(&store::sub("report").to_string_lossy()),
                     "delete" => {
                         let (steamid, id) = (arg("steamid"), arg("id"));
@@ -359,17 +360,28 @@ fn main() {
     });
 }
 
-/// Hides the Steam window after a job and closes it a while later. Opening a new one right after
-/// closing the last fails now and then, because WebView2 needs time to let go of its files.
+/// Puts the Steam window away after a job. A page that is still good stays open, so the next job need
+/// not connect again. The chat would show the user as online, and a filled-in showcase form is used up.
 fn rest(steam: &Option<SteamWindow>, uses: &mut u64, proxy: &EventLoopProxy<Ev>) {
-    steam_web::WARM.store(false, Ordering::Relaxed);
+    let Some(s) = steam else { return };
+    let good = s.view.url().is_ok_and(|u| {
+        u.starts_with("https://steamcommunity.com/") && !["/chat", "/login", "/edit/showcases"].iter().any(|p| u.contains(p))
+    });
+    if !good {
+        let _ = s.view.load_url("about:blank");
+    }
+    steam_web::WARM.store(good, Ordering::Relaxed);
+    linger(steam, uses, proxy);
+}
+
+/// Hides the Steam window and closes it once it has not been used for a while.
+fn linger(steam: &Option<SteamWindow>, uses: &mut u64, proxy: &EventLoopProxy<Ev>) {
     let Some(s) = steam else { return };
     s.window.set_visible(false);
-    let _ = s.view.load_url("about:blank");
     *uses += 1;
     let (n, proxy) = (*uses, proxy.clone());
     std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_secs(120));
+        std::thread::sleep(std::time::Duration::from_secs(300));
         let _ = proxy.send_event(Ev::Idle(n));
     });
 }
@@ -424,7 +436,18 @@ impl SteamWindow {
         paint_title_bar(&window);
         let mut context = Box::new(WebContext::new(Some(store::sub("steam"))));
         let on_message = listener.clone();
-        let view = WebViewBuilder::new_with_web_context(&mut context)
+        let builder = WebViewBuilder::new_with_web_context(&mut context);
+        // A page nobody sees gets its timers only once a second, later once a minute. All of the work
+        // happens in such a page. The first part is what wry sets by itself.
+        #[cfg(windows)]
+        let builder = {
+            use wry::WebViewBuilderExtWindows;
+            builder.with_additional_browser_args(
+                "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,IntensiveWakeUpThrottling,CalculateNativeWinOcclusion \
+                 --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows",
+            )
+        };
+        let view = builder
             .with_background_color(BACK)
             .with_navigation_handler(|url| {
                 // If Steam's page offers to sign in through the running client, let it.
