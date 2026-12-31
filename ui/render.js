@@ -168,7 +168,7 @@ function buildKey(scene, sc, fps) {
   if (!m) return null;
   const regions = scene.regions(sc);
   if (sc.source === 'parts')
-    return JSON.stringify([sc.pieces.map((p) => p?.url), sc.kind, sc.source, sc.ext, sc.anim, fps, regions, sc.h]);
+    return JSON.stringify([piecesOf(sc).map((p) => p?.url), sc.kind, sc.source, sc.ext, sc.anim, fps, regions, sc.h]);
   return JSON.stringify([m.url, sc.kind, sc.raw, sc.source, sc.ext, sc.anim, fps, regions, scene.geometry(sc, regions)]);
 }
 async function buildShowcase(scene, sc, fps, onProgress) {
@@ -183,7 +183,8 @@ async function buildShowcase(scene, sc, fps, onProgress) {
 async function buildFiles(scene, sc, fps, onProgress) {
   const kind = KINDS[sc.kind];
   const separate = sc.source === 'parts';
-  if (separate && !(sc.pieces?.length === kind.out.length && sc.pieces.every(Boolean))) throw new Error(T('parts_missing'));
+  const widths = outs(sc);
+  if (separate && !piecesOf(sc).every(Boolean)) throw new Error(T('parts_missing'));
   const m = scene.source(sc);
   if (!m) throw new Error(T(sc.source === 'bg' ? 'no_bg' : 'no_file'));
   const hex = sc.kind === 'workshop';
@@ -197,9 +198,9 @@ async function buildFiles(scene, sc, fps, onProgress) {
   const regions = scene.regions(sc);
   const mode = sc.ext || 'mirror';
   const parts = regions.map((R, i) => {
-    const scale = kind.out[i] / R.w;
+    const scale = widths[i] / R.w;
     const canvas = document.createElement('canvas');
-    canvas.width = kind.out[i];
+    canvas.width = widths[i];
     canvas.height = Math.max(1, Math.round(R.h * scale));
     return { R, scale, canvas, slot: i };
   });
@@ -212,7 +213,7 @@ async function buildFiles(scene, sc, fps, onProgress) {
     return buildParts(m, parts, G, mode, delay, options, name, onProgress);
   }
 
-  // Five files of their own, one after another. They share one pace, so pieces of one animation stay together.
+  // Files of their own, one after another. They share one pace, so pieces of one animation stay together.
   const images = parts.map((p) => scene.slotImage(sc, p.slot, regions));
   const delay = DELAYS[fps] || Math.max(2, ...parts.map((p, i) => (willAnimate(sc, images[i].m) ? autoDelay(images[i].m, [p]) : 0)));
   const out = [];

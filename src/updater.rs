@@ -81,6 +81,12 @@ pub fn install(tag: &str) -> Res<()> {
     Ok(())
 }
 
+/// The program itself and what an update may have left next to it.
+pub fn program_files() -> Res<Vec<PathBuf>> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    Ok(vec![exe.with_extension("old"), exe.with_extension("new"), exe])
+}
+
 /// Removes what the previous update left behind.
 pub fn clean() {
     if let Some(old) = old_exe() {

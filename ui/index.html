@@ -24,8 +24,8 @@
     <input id="bg-search" class="wide" type="search" data-ph="search_items">
     <div class="chips" id="bg-filter"></div>
     <div class="row">
-      <button id="bg-file" class="ghost" data-t="own_image"></button>
-      <button id="bg-reset" class="ghost" data-t="reset_live"></button>
+      <button id="bg-file" class="do-add" data-t="own_image"></button>
+      <button id="bg-reset" class="do-undo" data-t="reset_live"></button>
     </div>
     <p class="hint" data-t="bg_hint"></p>
     <div class="grid" id="bg-grid"></div>
@@ -36,7 +36,7 @@
     <h1 data-t="tab_showcases"></h1>
     <div class="adds" id="sc-add"></div>
     <p class="hint" data-t="sc_hint"></p>
-    <button id="sc-sizes" class="ghost" data-t="sizes_reset_all" hidden></button>
+    <button id="sc-sizes" class="do-undo" data-t="sizes_reset_all" hidden></button>
     <ol id="sc-list"></ol>
   </section>
 
@@ -44,8 +44,8 @@
     <h1 data-t="tab_artworks"></h1>
     <div class="chips" id="aw-kind"></div>
     <div class="row">
-      <button id="aw-upload" class="accent" data-t="aw_upload"></button>
-      <button id="aw-refresh" class="ghost" data-t="aw_refresh" data-tip="aw_refresh_tip"></button>
+      <button id="aw-upload" class="do-add" data-t="aw_upload"></button>
+      <button id="aw-refresh" class="do-load" data-t="aw_refresh" data-tip="aw_refresh_tip"></button>
     </div>
     <p class="hint" id="aw-hint"></p>
     <div class="chips" id="aw-select"></div>
@@ -58,8 +58,8 @@
     <div class="chips" id="av-kind"></div>
     <input id="av-search" class="wide" type="search" data-ph="search_items">
     <div class="row">
-      <button id="av-file" class="ghost" data-t="own_picture"></button>
-      <button id="av-reset" class="ghost" data-t="reset_live"></button>
+      <button id="av-file" class="do-add" data-t="own_picture"></button>
+      <button id="av-reset" class="do-undo" data-t="reset_live"></button>
     </div>
     <p class="hint" id="av-hint" data-t="picture_hint"></p>
     <div id="mini"></div>
@@ -71,12 +71,12 @@
     <h1 data-t="tab_look"></h1>
     <h2 data-t="theme"></h2>
     <div class="themes" id="themes"></div>
-    <button id="th-owned" class="ghost" data-t="themes_owned" data-tip="themes_owned_tip"></button>
+    <button id="th-owned" class="do-load" data-t="themes_owned" data-tip="themes_owned_tip"></button>
     <h2 data-t="texts"></h2>
     <p class="hint" data-t="texts_hint"></p>
     <label><span data-t="profile_name"></span><input id="tx-name" maxlength="32"></label>
     <label><span data-t="summary"></span><textarea id="tx-summary" rows="6"></textarea></label>
-    <button id="tx-copy" class="ghost" data-t="copy_summary"></button>
+    <button id="tx-copy" class="do-save" data-t="copy_summary"></button>
   </section>
 
   <section data-panel="tools">
@@ -89,7 +89,7 @@
     <div id="codes"></div>
     <h2 data-t="hexify"></h2>
     <p class="hint" data-t="hexify_hint"></p>
-    <button id="hex-file" class="ghost" data-t="hexify_pick"></button>
+    <button id="hex-file" class="do-add" data-t="hexify_pick"></button>
     <h2 data-t="my_uploads"></h2>
     <p class="hint" data-t="my_uploads_hint"></p>
     <ul id="uploads"></ul>
@@ -104,25 +104,35 @@
     <p class="hint" data-t="anon_tip"></p>
     <h2 data-t="steam_session"></h2>
     <p class="hint" data-t="session_hint"></p>
-    <div class="row"><button id="login" class="ghost" data-t="sign_in"></button><button id="logout" class="ghost" data-t="sign_out"></button></div>
-    <p class="hint" data-t="test_hint"></p>
-    <button id="check-place" class="ghost" data-t="test_place"></button>
+    <div class="row"><button id="login" class="accent-line" data-t="sign_in"></button><button id="logout" class="do-undo" data-t="sign_out"></button></div>
+    <h2 data-t="colours"></h2>
+    <ul class="legend">
+      <li><i class="accent"></i><span data-t="c_apply"></span></li>
+      <li><i class="do-add"></i><span data-t="c_add"></span></li>
+      <li><i class="do-load"></i><span data-t="c_load"></span></li>
+      <li><i class="do-save"></i><span data-t="c_save"></span></li>
+      <li><i class="do-undo"></i><span data-t="c_undo"></span></li>
+      <li><i class="danger"></i><span data-t="c_remove"></span></li>
+    </ul>
     <h2 data-t="about"></h2>
     <p class="hint" id="about"></p>
-    <div class="row"><button id="check-update" class="ghost" data-t="check_update"></button><button id="repo" class="ghost">GitHub</button></div>
+    <div class="row"><button id="check-update" class="do-load" data-t="check_update"></button><button id="repo" class="do-load">GitHub</button></div>
+    <h2 data-t="uninstall"></h2>
+    <p class="hint" data-t="un_hint"></p>
+    <button id="uninstall" class="red" data-t="uninstall"></button>
   </section>
 </aside>
 
 <main>
   <header>
-    <form id="load"><input id="address" data-ph="address" spellcheck="false" autocomplete="off"><button data-t="load" data-tip="load_tip"></button></form>
-    <button id="refresh" class="ghost" data-tip="refresh_tip" hidden><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 6.3M20 5v6h-6"/></svg></button>
+    <form id="load"><input id="address" data-ph="address" spellcheck="false" autocomplete="off"><button class="do-load" data-t="load" data-tip="load_tip"></button></form>
+    <button id="refresh" class="do-load" data-tip="refresh_tip" hidden><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 6.3M20 5v6h-6"/></svg></button>
     <span id="who"></span>
     <span class="grow"></span>
     <button id="update" class="accent-line" hidden></button>
-    <button id="reset" class="ghost" data-t="reset" data-tip="reset_tip"></button>
-    <button id="export" class="ghost" data-t="save_files"></button>
-    <button id="apply" class="accent" data-t="apply"></button>
+    <button id="reset" class="do-undo" data-t="reset" data-tip="reset_tip"></button>
+    <button id="export" class="do-save" data-t="save_files" data-tip="export_tip"></button>
+    <button id="apply" class="accent" data-t="apply" data-tip="apply_tip"></button>
   </header>
   <div id="stage">
     <iframe id="frame" title="Profile preview"></iframe>

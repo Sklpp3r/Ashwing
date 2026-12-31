@@ -5,6 +5,7 @@ mod net;
 mod server;
 mod steam_web;
 mod store;
+mod uninstall;
 mod updater;
 #[cfg(all(windows, target_env = "gnu"))]
 mod wv2_shim;
@@ -276,6 +277,22 @@ fn main() {
                             });
                         }
                     }
+                    "uninstall" => {
+                        let idle = listener.lock().map(|l| l.is_none()).unwrap_or(false);
+                        let started = match idle {
+                            true => uninstall::start(msg["pictures"] == true, &arg("left")),
+                            false => Err("Ashwing is still working.".into()),
+                        };
+                        match started {
+                            Ok(()) => {
+                                steam = None;
+                                *flow = ControlFlow::Exit;
+                            }
+                            Err(e) => {
+                                let _ = proxy.send_event(Ev::ui(json!({ "ev": "uninstall_failed", "error": e })));
+                            }
+                        }
+                    }
                     // Opens Steam unseen while the user reads the "Apply" dialog.
                     "warm" => {
                         let idle = listener.lock().map(|l| l.is_none()).unwrap_or(false);
@@ -325,7 +342,6 @@ fn main() {
                             let _ = proxy.send_event(Ev::ui(json!({ "ev": "done", "ok": false, "error": e.to_string() })));
                         }
                     },
-                    "check" => start_job(&proxy, &listener, &cancel, |s| s.check()),
                     "themes" => {
                         let steamid = arg("steamid");
                         start_job(&proxy, &listener, &cancel, move |s| s.themes(&steamid))

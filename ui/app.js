@@ -695,13 +695,12 @@ function editor(sc) {
     }
   };
 
-  /** Puts files into the five pieces: into slot `at`, or by name into the empty ones, or into all. */
+  /** Puts files into the pieces: into slot `at`, or by name into the empty ones, or into all. */
   const setPieces = async (files, at) => {
     if (!files?.length) return;
     try {
-      const count = KINDS[sc.kind].out.length;
-      const parts = Array.from({ length: count }, (_, i) => sc.parts?.[i] || null);
-      const pieces = Array.from({ length: count }, (_, i) => sc.pieces?.[i] || null);
+      const pieces = piecesOf(sc);
+      const parts = pieces.map((_, i) => sc.parts?.[i] || null);
       const all = [...parts.keys()];
       const empty = all.filter((i) => !pieces[i]);
       const slots = at !== undefined ? [at] : files.length <= empty.length ? empty : all;
@@ -720,6 +719,18 @@ function editor(sc) {
     }
   };
 
+  if (sc.kind === 'workshop') {
+    const count = h('div', { class: 'chips' });
+    const level = workshopLevel();
+    chips(count, [[5, 'ws_5'], [10, 'ws_10'], ...(level >= 3 || sc.count === 15 ? [[15, 'ws_15']] : [])], sc.count || 5, (v) => {
+      sc.count = v;
+      scene.render(design.showcases, selected);
+      resetSize(sc); // The picture now spreads over another number of rows.
+      changed(true);
+    });
+    box.append(count);
+    if (sc.count > 5 && level * 5 < sc.count) box.append(h('p', { class: level ? 'warn' : 'hint' }, T('ws_level')));
+  }
   const source = h('div', { class: 'chips' });
   chips(source, [['bg', 'from_bg'], ['file', 'from_file'], ...(sc.kind === 'workshop' ? [['parts', 'from_parts']] : [])], sc.source, async (v) => {
     if (v === 'file' && !sc.media) return setMedia(await pickFile());
@@ -729,7 +740,7 @@ function editor(sc) {
   box.append(source);
   if (sc.source === 'bg' && !scene.background) box.append(h('p', { class: 'warn' }, T('no_bg')));
   if (sc.source === 'file') {
-    box.append(h('div', { class: 'row' }, h('button', { class: 'ghost', onclick: async () => setMedia(await pickFile()) }, T('pick_file'))));
+    box.append(h('div', { class: 'row' }, h('button', { class: 'do-add', onclick: async () => setMedia(await pickFile()) }, T('pick_file'))));
     if (!sc.loaded) return box;
     const { limit } = KINDS[sc.kind];
     const { size } = sc.loaded.blob;
@@ -737,13 +748,13 @@ function editor(sc) {
     if (size > limit) box.append(h('p', { class: 'hint' }, T('file_fit')));
   }
   if (sc.source === 'parts') {
-    const { out, limit } = KINDS[sc.kind];
-    const pieces = out.map((_, i) => sc.pieces?.[i]);
+    const { limit } = KINDS[sc.kind];
+    const pieces = piecesOf(sc);
     box.append(
       h('div', { class: 'pieces' }, ...pieces.map((m, i) =>
         h('button', { title: T('piece_pick'), 'aria-label': `${T('piece_pick')} ${i + 1}`, onclick: async () => setPieces([await pickFile()].filter(Boolean), i) },
           m ? h(m.video ? 'video' : 'img', { src: m.src, muted: true, alt: '' }) : null, h('b', {}, i + 1)))),
-      h('div', { class: 'row' }, h('button', { class: 'ghost', onclick: async () => setPieces(await pickFile(undefined, true)) }, T('parts_pick'))),
+      h('div', { class: 'row' }, h('button', { class: 'do-add', onclick: async () => setPieces(await pickFile(undefined, true)) }, T('parts_pick'))),
       h('p', { class: 'hint' }, T('parts_hint')));
     const sizes = pieces.filter(Boolean).map((m) => m.blob.size);
     if (!sizes.length) return box;
@@ -776,10 +787,10 @@ function editor(sc) {
       sc.source === 'bg' ? preset('h_bg', () => scene.toBackgroundEnd(sc)) : preset('h_file', () => scene.fileHeight(sc)),
       preset('h_long', () => 2000),
       preset('h_infinite', () => 10000)),
-    h('div', { class: 'row' }, h('button', { class: 'ghost', onclick: () => {
+    h('div', { class: 'row' }, h('button', { class: 'do-undo', onclick: () => {
       resetSize(sc);
       changed(true);
-    } }, `↺ ${T('size_reset')}`)),
+    } }, T('size_reset'))),
     tall
   );
   checkTall();
@@ -976,7 +987,7 @@ const artworks = {
     bar.hidden = !this.selected.size;
     if (bar.hidden) return;
     bar.replaceChildren(h('div', {}, h('b', {}, `${this.selected.size} ${T('aw_selected')}`)),
-      this === artworks ? h('button', { class: 'ghost', onclick: () => this.askVisibility() }, T('aw_see')) : '',
+      this === artworks ? h('button', { class: 'do-undo do-see', onclick: () => this.askVisibility() }, T('aw_see')) : '',
       h('button', { class: 'danger', onclick: () => this.askDelete() }, T('del')));
   },
 
@@ -1214,7 +1225,7 @@ const CODES = [
 function drawTools() {
   const row = (name, code, dead) => h('div', { class: 'copy' },
     h('div', {}, name, code ? h('code', { title: code }, code) : null, dead ? h('span', { class: 'dead' }, T('code_dead')) : null),
-    h('button', { class: 'ghost', onclick: () => copy(code || '') }, T('copy')));
+    h('button', { class: 'do-save', onclick: () => copy(code || '') }, T('copy')));
   const invisible = (key, char, hex) => {
     const el = row(`${T(key)} (${hex})`, '');
     $('button', el).onclick = () => copy(char);
@@ -1225,21 +1236,21 @@ function drawTools() {
     invisible('inv_ws', INVISIBLE.workshop, 'U+3164'),
     invisible('inv_box', INVISIBLE.box, 'U+2063'));
   $('#codes').replaceChildren(...CODES.map(([key, code, dead]) => row(T(key), code, dead)),
-    h('button', { class: 'ghost', onclick: () => send('open', { url: 'https://steamcommunity.com/sharedfiles/edititem/767/3/' }) }, T('open_upload')));
+    h('button', { class: 'do-load', onclick: () => send('open', { url: 'https://steamcommunity.com/sharedfiles/edititem/767/3/' }) }, T('open_upload')));
 }
 
 async function showUploads() {
   const list = await api('uploads').catch(() => []);
   $('#uploads').replaceChildren(...list.filter((u) => u.kind === 'workshop').reverse().map((u) => h('li', {},
     h('b', { title: u.id }, `${T(u.kind)} ${u.id}`),
-    h('button', { class: 'ghost', onclick: () => send('open', { url: `https://steamcommunity.com/sharedfiles/filedetails/?id=${u.id}` }) }, T('open')),
-    profile ? h('button', { class: 'ghost', onclick: () => modal(T('confirm_delete'), [], [
+    h('button', { class: 'do-load', onclick: () => send('open', { url: `https://steamcommunity.com/sharedfiles/filedetails/?id=${u.id}` }) }, T('open')),
+    profile ? h('button', { class: 'danger', onclick: () => modal(T('confirm_delete'), [], [
       [T('cancel'), closeModal],
       [T('del'), () => {
         closeModal();
         if (busy) return;
         steamJob(T('del'), 'delete', { id: u.id, steamid: profile.steamid }).then(() => toast(T('deleted')), quiet).then(showUploads);
-      }, 'accent'],
+      }, 'danger'],
     ]) }, T('del')) : null)));
 }
 
@@ -1340,12 +1351,17 @@ function changes() {
 
 const kindName = (kind) => T({ background: 'tab_background', frame: 'k_frame', avatar: 'k_avatar', mini: 'k_mini', theme: 'theme', modifier: 'theme' }[kind]);
 
+/** Level of the account's Workshop showcase: five pieces for each. 0 when it has none on the profile, so nothing is known. */
+const workshopLevel = () => Math.max(0, ...(profile?.showcases?.current || []).filter((c) => c.type === KINDS.workshop.steam).map((c) => c.level || 0));
+
 /** Says why Steam would refuse this design, before anything is built or uploaded. */
 function roomProblem() {
   const info = profile.showcases;
   if (!info) return ''; // Private profile; Steam's own page decides later.
   if (info.current.length !== existing.length) return T('no_match');
   if (design.showcases.length > info.slots) return `${T('no_slots')} ${design.showcases.length} / ${info.slots}`;
+  const level = workshopLevel();
+  if (level && design.showcases.some((s) => s.kind === 'workshop' && (s.count || 5) > level * 5)) return T('ws_level');
   for (const [kind, { steam }] of Object.entries(KINDS)) {
     const count = design.showcases.filter((s) => (s.kind === 'existing' ? info.current[s.index]?.type === steam : s.kind === kind)).length;
     const allowed = 1 + info.purchased.filter((p) => p.type === steam).length;
@@ -1494,14 +1510,6 @@ function steamJob(title, cmd, data) {
 
 const reportLink = () => h('p', {}, h('a', { onclick: () => send('report') }, T('r_report')));
 
-let checking = false;
-function checkAccess() {
-  if (busy) return;
-  busy = checking = true;
-  report = progress(T('test_place'));
-  send('check');
-}
-
 function finished(msg) {
   if (waiting) {
     const { ok, no } = waiting;
@@ -1509,13 +1517,6 @@ function finished(msg) {
     busy = false;
     closeModal();
     return msg.ok ? ok(msg.result) : no(new Error(msg.error));
-  }
-  if (checking) {
-    busy = checking = false;
-    if (msg.error === 'Cancelled') return closeModal();
-    return msg.ok
-      ? modal(T('test_place'), [h('p', {}, `${T('test_ok')} ${msg.result.checked}`)], [[T('close'), closeModal, 'accent']])
-      : modal(T('r_failed'), [h('p', { class: 'warn' }, msg.error), reportLink()], [[T('close'), closeModal]]);
   }
   if (!busy) {
     // A plain sign-in, not an apply.
@@ -1603,6 +1604,8 @@ function onMessage(msg) {
       saveDesign();
       return loadProfile(msg.steamid, { fresh: true, must: 10, mini: equipped }).finally(() => { settling = false; });
     }
+    case 'uninstall_failed':
+      return fail(msg.error);
     case 'signed_out':
       if (msg.ok) signedInAs('');
       return toast(T(msg.ok ? 'signed_out' : 'sign_out_failed'), !msg.ok);
@@ -1781,9 +1784,21 @@ $('#set-update').onchange = (e) => {
 $('#login').onclick = $('#signin-go').onclick = () => {
   if (!busy) steamJob(T('sign_in'), 'login', {}).then(() => toast(T('signed_in')), quiet);
 };
-$('#check-place').onclick = checkAccess;
 $('#logout').onclick = () => send('logout');
 $('#check-update').onclick = () => send('update');
+$('#uninstall').onclick = () => {
+  if (busy) return;
+  const pictures = h('input', { type: 'checkbox' });
+  pictures.checked = true;
+  modal(T('uninstall'), [
+    h('p', { class: 'warn' }, T('un_text')),
+    h('p', {}, T('un_steam')),
+    h('label', { class: 'check' }, pictures, h('span', {}, T('un_pictures'))),
+  ], [
+    [T('cancel'), closeModal],
+    [T('un_go'), () => { closeModal(); send('uninstall', { pictures: pictures.checked, left: T('un_left') }); }, 'red'],
+  ]);
+};
 $('#repo').onclick = () => send('open', { url: boot.repo });
 
 (async () => {

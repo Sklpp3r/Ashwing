@@ -437,15 +437,6 @@ impl Session {
         })
     }
 
-    /// The "Test showcase access" button.
-    pub fn check(&self) -> Res<Value> {
-        let id = self.sign_in_at(SHOWCASE_PAGE)?;
-        self.step("check", "");
-        let info = crate::net::showcases(&id)?;
-        let found = self.check_page(&id, &info)?;
-        Ok(json!({ "checked": found["slots"] }))
-    }
-
     /// Gives a file to the open page, as base64 pieces in `window.__rs`.
     fn hand_over(&self, data: &[u8]) -> Res<()> {
         // Chunks are a multiple of 3 bytes, so their base64 can simply be joined.

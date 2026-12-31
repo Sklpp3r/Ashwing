@@ -244,11 +244,16 @@ fn take_job(id: u64) -> net::Res<gifenc::Job> {
         .ok_or_else(|| "Unknown GIF job".into())
 }
 
-fn export_dir(folder: &str) -> PathBuf {
-    let base = std::env::var_os("USERPROFILE")
+/// Where finished files are saved for the user.
+pub fn export_base() -> PathBuf {
+    std::env::var_os("USERPROFILE")
         .map(|p| PathBuf::from(p).join("Pictures"))
         .unwrap_or_else(store::dir)
-        .join("Ashwing");
+        .join("Ashwing")
+}
+
+fn export_dir(folder: &str) -> PathBuf {
+    let base = export_base();
     if safe_name(folder) {
         base.join(folder)
     } else {

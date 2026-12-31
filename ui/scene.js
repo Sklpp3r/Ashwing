@@ -10,6 +10,10 @@ const KINDS = {
   workshop: { steam: 12, out: [150, 150, 150, 150, 150], limit: 3e6 },
   infobox: { steam: 8, out: [] },
 };
+/** File widths of a showcase's pieces. A Workshop showcase has a row of five for each level it was upgraded to. */
+const outs = (sc) => (sc.kind === 'workshop' ? Array(sc.count || 5).fill(150) : KINDS[sc.kind].out);
+/** The user's own files for the pieces, null where one is still missing. */
+const piecesOf = (sc) => outs(sc).map((_, i) => sc.pieces?.[i] || null);
 const INVISIBLE = { art: '\u00AD', workshop: '\u3164', box: '\u2063' };
 
 /** Titles are invisible unless the user turned that off. */
@@ -433,7 +437,7 @@ class Scene {
       const pieces = sc?.slots
         ? sc.slots.map((el, i) => {
             const r = el.getBoundingClientRect();
-            const w = KINDS[sc.kind].out[i];
+            const w = outs(sc)[i];
             return { r, w, h: Math.max(1, Math.round((sc.h * w) / r.width)) };
           })
         : [...box.querySelectorAll('.screenshot_showcase_screenshot > img:not(.play_video_icon), .workshop_showcase_multiitem .workshop_showcase_item_image')]
@@ -497,7 +501,7 @@ class Scene {
     const el = d.createElement('div');
     const kind = KINDS[sc.kind];
     const title = escapeHtml(titleOf(sc, INVISIBLE.art));
-    const slot = (max) => `<div class="rs-slot" style="height:${sc.h}px;max-width:${max}px"></div>`;
+    const slot = (max) => `<div class="rs-slot" style="height:${sc.h}px;max-width:${max}px${sc.kind === 'workshop' ? ';display:inline-block' : ''}"></div>`; // Like Steam's pictures, which leave a small gap below them.
     if (sc.kind === 'infobox') {
       el.className = 'profile_customization';
       el.innerHTML = `<div class="profile_customization_header ellipsis">${escapeHtml(titleOf(sc, INVISIBLE.box))}</div>
@@ -511,7 +515,7 @@ class Scene {
       el.innerHTML = `<div class="profile_customization_header">Workshop Showcase</div>
         <div class="myworkshop_showcase_header"><div class="playerAvatar offline">${avatar}</div>
         <a class="myworkshop_playerName">${escapeHtml(this.shownName)}'s Workshop</a></div>
-        <div class="profile_customization_block"><div class="myworkshop_showcase">${tile.repeat(5)}<div style="clear:both"></div></div></div>`;
+        <div class="profile_customization_block"><div class="myworkshop_showcase">${tile.repeat(outs(sc).length)}<div style="clear:both"></div></div></div>`;
     } else {
       const single = sc.kind === 'featured';
       el.className = 'profile_customization myart';
@@ -557,13 +561,26 @@ class Scene {
     const h = (m.h * w) / m.w;
     return {
       x: left - (w - width) * (sc.ox ?? 0.5),
-      y: regions[0].y - Math.max(0, h - sc.h) * (sc.oy ?? 0),
+      y: regions[0].y - Math.max(0, h - this.span(sc, regions)) * (sc.oy ?? 0),
       w, h,
     };
   }
 
+  /** Height from the top of the first row of pieces to the end of the last. */
+  span(sc, regions) {
+    const last = regions.at(-1);
+    return sc.kind === 'workshop' ? last.y + last.h - regions[0].y : sc.h;
+  }
+
+  /** How tall each piece must be so that all rows together are `total` tall. */
+  perPiece(sc, total, regions = this.regions(sc)) {
+    if (sc.kind !== 'workshop') return total;
+    const rows = regions.length / 5;
+    return (total - (this.span(sc, regions) - rows * regions[0].h)) / rows;
+  }
+
   source(sc) {
-    if (sc.source === 'parts') return sc.pieces?.find((m) => m?.animated) || sc.pieces?.find(Boolean);
+    if (sc.source === 'parts') return piecesOf(sc).find((m) => m?.animated) || piecesOf(sc).find(Boolean);
     return sc.source === 'bg' ? this.background : sc.loaded;
   }
 
@@ -573,14 +590,14 @@ class Scene {
       const [m, G] = [this.source(sc), this.geometry(sc, regions)];
       return m && G ? { m, G } : null;
     }
-    const m = sc.pieces?.[i];
+    const m = piecesOf(sc)[i];
     const R = regions[i];
     return m ? { m, G: { x: R.x, y: R.y, w: R.w, h: (m.h * R.w) / m.w } } : null;
   }
 
-  /** Height at which the user's own file, or the tallest of the five, is seen whole. */
+  /** Height at which the user's own file, or the tallest of the pieces, is seen whole. */
   fileHeight(sc) {
-    if (sc.source !== 'parts') return this.geometry(sc)?.h || 0;
+    if (sc.source !== 'parts') return this.perPiece(sc, this.geometry(sc)?.h || 0);
     const regions = this.regions(sc);
     return Math.max(0, ...regions.map((_, i) => this.slotImage(sc, i, regions)?.G.h || 0));
   }
@@ -676,7 +693,7 @@ class Scene {
   /** Distance from a showcase's top to the bottom of the background. */
   toBackgroundEnd(sc) {
     const G = this.geometry({ ...sc, source: 'bg' });
-    return G ? Math.round(G.h - this.regions(sc)[0].y) : 0;
+    return G ? Math.round(this.perPiece(sc, G.h - this.regions(sc)[0].y)) : 0;
   }
 
   scrollTo(id) {

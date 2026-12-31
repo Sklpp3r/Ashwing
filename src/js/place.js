@@ -115,6 +115,10 @@ for (const w of wanted) {
   }
   const ids = await waitFields(w, 'publishedfileid');
   const apps = fields(w, 'appid');
+  // A second row exists only on an upgraded showcase.
+  const room = Math.max(ids.size, ...P.info.current.filter((c) => c.type === 12).map((c) => 5 * (c.level || 1)));
+  if (w.type === 12 && ids.size && w.config.items.some((item) => item.slot >= room))
+    throw new Error(`This account's Workshop showcase has room for ${room} pieces only. Upgrade it in the Points Shop for more.`);
   if (w.config.items.every((item) => ids.has(item.slot))) {
     for (const [slot, el] of ids) {
       const item = w.config.items.find((i) => i.slot === slot);

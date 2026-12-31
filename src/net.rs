@@ -195,7 +195,7 @@ pub fn showcases(steamid: &str) -> Res<Value> {
         .map(|c| {
             let slots = c["slots"].as_array().cloned().unwrap_or_default();
             let files: Vec<String> = slots.iter().filter_map(|s| s["publishedfileid"].as_str()).map(String::from).collect();
-            json!({ "type": c["customization_type"], "purchase": id(&c["purchaseid"]), "files": files })
+            json!({ "type": c["customization_type"], "purchase": id(&c["purchaseid"]), "files": files, "level": c["level"].as_u64().unwrap_or(1) })
         })
         .collect();
     let purchased: Vec<Value> = list("purchased_customizations")
