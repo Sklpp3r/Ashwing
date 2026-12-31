@@ -819,6 +819,7 @@ const artworks = {
   selected: new Set(),
   run: 0,
   loading: '', // SteamID whose list is on its way
+  recent: new Map(), // Uploaded since the app started, by id. Steam's own list may show them late.
 
   kind: 'artworks',
   /** Texts that name the thing itself. */
@@ -858,7 +859,10 @@ const artworks = {
     if (!this.items) this.draw(T('loading'));
     try {
       const items = await this.readPublic(steamid);
-      if (run === this.run) this.set(steamid, items);
+      if (run === this.run) {
+        this.set(steamid, items);
+        this.addMissing(steamid);
+      }
     } catch (e) {
       if (run !== this.run) return;
       // A list that is already there is better than an error in its place.
@@ -884,6 +888,34 @@ const artworks = {
     const open = await this.details(items.map((i) => i.id)).catch(() => null);
     if (profile?.steamid === steamid)
       this.set(steamid, items, open && new Set([...open].filter(([, d]) => d.public).map(([id]) => id)));
+  },
+  /** Puts new uploads on the list at once, without reading it from Steam again. */
+  added(steamid, ids, long = true) {
+    for (const id of ids) this.recent.set(id, { steamid, long });
+    return this.addMissing(steamid);
+  },
+  async addMissing(steamid) {
+    const mine = () => this.owner === steamid && this.items;
+    if (!mine()) return; // Added once the list is read.
+    const have = new Set(this.items.map((i) => i.id));
+    let ids = [...this.recent].filter(([id, r]) => r.steamid === steamid && !have.has(id)).map(([id]) => id);
+    if (!ids.length) return;
+    const appid = this === workshop ? PIECE_APP : '767';
+    const rows = ids.map((id) => ({ id, appid, long: this.recent.get(id).long, image: '', title: '', app: '' }));
+    this.set(steamid, [...rows.reverse(), ...this.items], this.publicIds);
+    // Steam needs a moment until it hands out the pictures. Hidden ones never get one here.
+    for (const wait of [0, 3000, 8000, 20000]) {
+      await new Promise((r) => setTimeout(r, wait));
+      const known = await this.details(ids).catch(() => new Map());
+      if (!mine()) return;
+      const news = new Map([...known].filter(([, d]) => d.image));
+      if (news.size) {
+        const items = this.items.map((i) => (news.has(i.id) ? { ...i, image: news.get(i.id).image, title: news.get(i.id).title } : i));
+        this.set(steamid, items, this.publicIds && new Set([...this.publicIds, ...[...news.values()].filter((d) => d.public).map((d) => d.id)]));
+      }
+      ids = ids.filter((id) => !news.has(id));
+      if (!ids.length) return;
+    }
   },
   /** Deletes or hides the chosen ones. */
   change(action, ids) {
@@ -958,6 +990,7 @@ const artworks = {
     const { steamid } = profile;
     const { left = [], unsure, error } = (await this.change('delete', ids)) || {};
     ids = ids.filter((id) => !left.includes(id));
+    for (const id of ids) this.recent.delete(id);
     if (profile?.steamid !== steamid) return;
     // Steam took the request, so they disappear here at once. Whether it kept its word is checked after.
     const before = this.items;
@@ -1089,13 +1122,7 @@ const artworks = {
     if (!done.length) return;
     scene.artworks += done.length; // For the "+ N" box; nothing else on the profile changed.
     redraw();
-    if (!this.items || this.owner !== steamid) return; // Read when the tab opens.
-    // Shown from what Steam says about these items, without reading the whole list again.
-    const known = await this.details(done).catch(() => new Map());
-    if (this.owner !== steamid || !this.items) return;
-    const added = done.map((id) => ({ id, appid: '767', long, image: known.get(id)?.image || '', title: known.get(id)?.title || '' }));
-    this.set(steamid, [...added.reverse(), ...this.items.filter((i) => !done.includes(i.id))],
-      this.publicIds && new Set([...this.publicIds, ...done.filter((id) => known.get(id)?.public)]));
+    this.added(steamid, done, long);
   },
 };
 /** The same list for Workshop items. */
@@ -1107,6 +1134,7 @@ const workshop = Object.assign(Object.create(artworks), {
   selected: new Set(),
   run: 0,
   loading: '',
+  recent: new Map(),
   kind: 'workshop',
   T: (key) => T(`ws_${key}`),
   pages: (getPage) => readAllWalls(getPage, readShop, 30),
@@ -1150,6 +1178,18 @@ function showLibrary(which) {
   library = which;
   drawFilters();
   if (library.isOpen()) library.start();
+}
+
+/** Shows what the last apply uploaded, also when it stopped half way. `before` are the uploads known until then. */
+async function showNewUploads(steamid, before) {
+  const [old, now] = await Promise.all([before, api('uploads').catch(() => null)]);
+  if (!old || !now) return;
+  const known = new Set(old.map((u) => u.id));
+  const fresh = now.filter((u) => !known.has(u.id));
+  const ids = (kind) => fresh.filter((u) => u.kind === kind).map((u) => u.id);
+  artworks.added(steamid, ids('artwork'));
+  workshop.added(steamid, ids('workshop'));
+  if ($('[data-panel=tools]').classList.contains('on')) showUploads();
 }
 
 /** Errors of a job. Cancelling is not one. */
@@ -1378,7 +1418,7 @@ let buildError = null;
 let equipped = false; // The last apply changed what the mini profile shows.
 let settling = false; // Applied, but the profile here is still the old one.
 async function runApply(c, certified) {
-  const run = applying = {};
+  const run = applying = { steamid: profile.steamid, before: api('uploads').catch(() => null) };
   buildError = null;
   busy = true;
   aborted = false;
@@ -1388,6 +1428,7 @@ async function runApply(c, certified) {
   let steam = '';
   const both = () => applying === run && say([files, steam].filter(Boolean).join('  ·  '));
   report = (t) => { steam = t; both(); };
+  await run.before; // Nothing may be uploaded until this is known.
   send('begin', { start: {
     steamid: profile.steamid,
     existing: (profile.showcases?.current || []).map((s) => s.type),
@@ -1472,6 +1513,7 @@ function finished(msg) {
     return;
   }
   busy = false;
+  if (applying) showNewUploads(applying.steamid, applying.before);
   applying = null;
   aborted = true; // Ends a build that is still going.
   redraw();

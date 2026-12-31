@@ -1,6 +1,6 @@
 // Describes the shape of the current Steam page so a broken step can be fixed. Only field names and
 // structure are included: no values, no text, no tokens, and long numbers are masked.
-const mask = (s) => String(s || '').replace(/\d{4,}/g, 'N').replace(/[a-f0-9]{16,}/gi, 'X').slice(0, 160);
+const mask = (s) => String(s || '').replace(/\/id\/[^/?#]+/g, '/id/X').replace(/\d{4,}/g, 'N').replace(/[a-f0-9]{16,}/gi, 'X').slice(0, 160);
 const lines = ['page ' + mask(location.pathname), 'SetShowcaseConfig ' + typeof window.SetShowcaseConfig];
 // Steam's own page functions that deal with showcases. This is public code, not account data.
 for (const name of Object.keys(window).filter((k) => /showcase/i.test(k) && typeof window[k] === 'function').slice(0, 30))

@@ -1,6 +1,6 @@
 [package]
 name = "ashwing"
-version = "0.1.17"
+version = "0.1.18"
 edition = "2021"
 description = "Preview, design and apply Steam profile customizations"
 license = "MIT"
